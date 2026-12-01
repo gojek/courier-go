@@ -98,6 +98,7 @@ Package courier contains the client that can be used to interact with the courie
 - [type MQTTVersion](#MQTTVersion)
 - [type Message](#Message)
   - [func NewMessageWithDecoder\(payloadDecoder Decoder\) \*Message](#NewMessageWithDecoder)
+  - [func NewMessageWithDecoderAndAck\(payloadDecoder Decoder, ack func\(\)\) \*Message](#NewMessageWithDecoderAndAck)
   - [func \(m \*Message\) Ack\(\)](#Message.Ack)
   - [func \(m \*Message\) DecodePayload\(v interface\{\}\) error](#Message.DecodePayload)
 - [type MessageHandler](#MessageHandler)
@@ -1110,8 +1111,17 @@ func NewMessageWithDecoder(payloadDecoder Decoder) *Message
 
 NewMessageWithDecoder is a helper to create Message, ideally payloadDecoder should not be mutated once created.
 
+<a name="NewMessageWithDecoderAndAck"></a>
+### func [NewMessageWithDecoderAndAck](https://github.com/gojek/courier-go/blob/main/message.go#L30)
+
+```go
+func NewMessageWithDecoderAndAck(payloadDecoder Decoder, ack func()) *Message
+```
+
+NewMessageWithDecoderAndAck creates a Message with a payload decoder and acknowledgement callback.
+
 <a name="Message.Ack"></a>
-### func \(\*Message\) [Ack](https://github.com/gojek/courier-go/blob/main/message.go#L33)
+### func \(\*Message\) [Ack](https://github.com/gojek/courier-go/blob/main/message.go#L39)
 
 ```go
 func (m *Message) Ack()
@@ -1120,7 +1130,7 @@ func (m *Message) Ack()
 Ack acknowledges the message when WithAutoAckDisabled\(true\) is set, and does nothing otherwise. Acknowledgements are sent in the order the messages were received.
 
 <a name="Message.DecodePayload"></a>
-### func \(\*Message\) [DecodePayload](https://github.com/gojek/courier-go/blob/main/message.go#L40)
+### func \(\*Message\) [DecodePayload](https://github.com/gojek/courier-go/blob/main/message.go#L46)
 
 ```go
 func (m *Message) DecodePayload(v interface{}) error

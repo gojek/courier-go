@@ -23,8 +23,14 @@ type Message struct {
 func NewMessageWithDecoder(
 	payloadDecoder Decoder,
 ) *Message {
+	return NewMessageWithDecoderAndAck(payloadDecoder, nil)
+}
+
+// NewMessageWithDecoderAndAck creates a Message with a payload decoder and acknowledgement callback.
+func NewMessageWithDecoderAndAck(payloadDecoder Decoder, ack func()) *Message {
 	return &Message{
 		payloadDecoder: payloadDecoder,
+		ack:            ack,
 	}
 }
 

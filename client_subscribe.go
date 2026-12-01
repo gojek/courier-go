@@ -144,15 +144,15 @@ func callbackWrapper(c *Client, callback MessageHandler) mqtt.MessageHandler {
 		ctx := context.Background()
 		ctx = withClientID(ctx, clientIDMapper(cc))
 
-		msg := NewMessageWithDecoder(
+		msg := NewMessageWithDecoderAndAck(
 			c.options.newDecoder(ctx, bytes.NewReader(m.Payload())),
+			m.Ack,
 		)
 		msg.ID = int(m.MessageID())
 		msg.Topic = m.Topic()
 		msg.Duplicate = m.Duplicate()
 		msg.Retained = m.Retained()
 		msg.QoS = QOSLevel(m.Qos())
-		msg.ack = m.Ack
 
 		if pm, ok := m.(mqttv5.MessageWithProps); ok {
 			if p := pm.Props(); p != nil {

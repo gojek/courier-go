@@ -22,6 +22,16 @@ func TestMessage_Ack(t *testing.T) {
 	assert.True(t, acked)
 }
 
+func TestNewMessageWithDecoderAndAck(t *testing.T) {
+	acked := false
+	m := NewMessageWithDecoderAndAck(nil, func() { acked = true })
+	m.Ack()
+	assert.True(t, acked)
+
+	nilAckMsg := NewMessageWithDecoderAndAck(nil, nil)
+	nilAckMsg.Ack() // must not panic
+}
+
 type v5Message struct {
 	mqtt.Message
 	props *mqttv5.PublishProps

@@ -93,9 +93,6 @@ type Client struct {
 	connectToken *token
 	subs         map[string]subscription
 
-	// paho client of the current connection, used to acknowledge messages manually.
-	cli atomic.Pointer[paho.Client]
-
 	up           atomic.Bool
 	closed       atomic.Bool
 	reconnecting atomic.Bool
@@ -543,8 +540,6 @@ func (v *Client) removeRoute(topic string) {
 // handlers while holding a read lock it also needs to register one, so a handler that subscribes
 // there deadlocks. The handlers are copied out first so none of them runs under v.mu.
 func (v *Client) route(pr paho.PublishReceived) (bool, error) {
-	v.cli.Store(pr.Client)
-
 	v.mu.Lock()
 	handlers := make([]mqtt.MessageHandler, 0, len(v.subs))
 
@@ -556,15 +551,29 @@ func (v *Client) route(pr paho.PublishReceived) (bool, error) {
 	v.mu.Unlock()
 
 	if len(handlers) == 0 {
-		// paho acks it anyway, so the broker drops it, and withholding the ack would stall every
-		// later one behind it in paho's in-order tracker.
 		v.errs.Printf("courier: no handler for a message on %q, it was dropped", pr.Packet.Topic)
+
+		// When manual acknowledgement is enabled, paho adds the packet to its in-order tracker before
+		// invoking handlers. Ack it here so a dropped message cannot stall every later ack behind it.
+		if v.opts.AutoAckDisabled && pr.Packet.QoS > 0 {
+			v.ack(pr.Client, pr.Packet)
+		}
 
 		return false, nil
 	}
 
+	var ackFn func()
+
+	if v.opts.AutoAckDisabled {
+		var once sync.Once
+
+		ackFn = func() {
+			once.Do(func() { v.ack(pr.Client, pr.Packet) })
+		}
+	}
+
 	for _, h := range handlers {
-		h(v, &message{p: pr.Packet, ack: v.ack})
+		h(v, &message{p: pr.Packet, ack: ackFn})
 	}
 
 	return true, nil
@@ -596,11 +605,17 @@ func topicMatches(filter, topic string) bool {
 	return len(f) == len(t)
 }
 
-// ack acknowledges a message when manual acknowledgement is on, the library sends them in receipt order.
-func (v *Client) ack(p *paho.Publish) {
-	cli := v.cli.Load()
+// ack acknowledges a message on the connection that received it, in receipt order.
+// Late calls after that connection has closed are ignored so they cannot affect a later connection.
+func (v *Client) ack(cli *paho.Client, p *paho.Publish) {
 	if cli == nil {
 		return
+	}
+
+	select {
+	case <-cli.Done():
+		return
+	default:
 	}
 
 	if err := cli.Ack(p); err != nil {
@@ -676,7 +691,7 @@ func userProperties(m map[string]string) paho.UserProperties {
 // message adapts a received PUBLISH to mqtt.Message and MessageWithProps.
 type message struct {
 	p   *paho.Publish
-	ack func(*paho.Publish)
+	ack func()
 }
 
 func (m *message) Duplicate() bool   { return m.p.Duplicate() }
@@ -687,7 +702,7 @@ func (m *message) MessageID() uint16 { return m.p.PacketID }
 func (m *message) Payload() []byte   { return m.p.Payload }
 func (m *message) Ack() {
 	if m.ack != nil {
-		m.ack(m.p)
+		m.ack()
 	}
 }
 

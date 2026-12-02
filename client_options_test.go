@@ -88,7 +88,7 @@ func (s *ClientOptionSuite) Test_apply() {
 		{
 			name:   "WithWriteTimeout",
 			option: WithWriteTimeout(time.Second),
-			want:   &clientOptions{writeTimeout: time.Second},
+			want:   &clientOptions{writeTimeout: time.Second, writeTimeoutSet: true},
 		},
 		{
 			name:   "WithMaxReconnectInterval",

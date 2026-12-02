@@ -6,9 +6,11 @@ package mqttv5
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"math"
+	"net"
 	"net/url"
 	"sort"
 	"strings"
@@ -33,6 +35,12 @@ const (
 	defaultConnectRetryInterval = 30 * time.Second
 	// stableConnection is how long a connection must hold for the next loss to count as a fresh one.
 	stableConnection = 3 * time.Second
+	// defaultWriteTimeout bounds blocked socket writes on half-open connections.
+	defaultWriteTimeout = 5 * time.Second
+	// defaultPacketTimeout matches paho.Client's default PacketTimeout when AckTimeout is 0.
+	defaultPacketTimeout = 10 * time.Second
+	// defaultTCPKeepAlive enables OS-level TCP keepalive probes on broker connections.
+	defaultTCPKeepAlive = 30 * time.Second
 )
 
 // ErrNotStarted is returned when an operation is attempted before Connect.
@@ -104,6 +112,9 @@ type Options struct {
 	CleanStart bool
 	// SessionExpiryInterval is how long the broker keeps the session after disconnect, 0 ends it on disconnect.
 	SessionExpiryInterval time.Duration
+	// WriteTimeout bounds each socket write on the broker connection.
+	// When zero, it defaults to min(5s, PacketTimeout/2).
+	WriteTimeout time.Duration
 }
 
 // New creates an MQTT v5 client from v3 style options plus the v5 only Options.
@@ -208,6 +219,7 @@ func (v *Client) config(connectToken *token, cancel context.CancelFunc) autopaho
 				cancel()
 			}
 		},
+		AttemptConnection: v.attemptConnection,
 		ClientConfig: paho.ClientConfig{
 			ClientID:                   o.ClientID,
 			PacketTimeout:              o.AckTimeout,
@@ -217,6 +229,7 @@ func (v *Client) config(connectToken *token, cancel context.CancelFunc) autopaho
 			OnServerDisconnect: func(d *paho.Disconnect) {
 				v.connectionLost(fmt.Errorf("courier: server disconnected, reason code 0x%x", d.ReasonCode), cancel)
 			},
+			PingHandler: newTimeoutPinger(v.pingTimeout()),
 		},
 	}
 
@@ -227,6 +240,69 @@ func (v *Client) config(connectToken *token, cancel context.CancelFunc) autopaho
 	}
 
 	return cfg
+}
+
+// pingTimeout mirrors MQTT v3's effective PINGRESP deadline: min(AckTimeout, 10s) when
+// AckTimeout is set, or 10s (matching v3's default PingTimeout) otherwise.
+func (v *Client) pingTimeout() time.Duration {
+	if v.opts.AckTimeout > 0 && v.opts.AckTimeout < defaultPingTimeout {
+		return v.opts.AckTimeout
+	}
+
+	return defaultPingTimeout
+}
+
+func (v *Client) writeTimeout() time.Duration {
+	if v.v5.WriteTimeout > 0 {
+		return v.v5.WriteTimeout
+	}
+
+	packetTimeout := v.opts.AckTimeout
+	if packetTimeout <= 0 {
+		packetTimeout = defaultPacketTimeout
+	}
+
+	if half := packetTimeout / 2; half > 0 && half < defaultWriteTimeout {
+		return half
+	}
+
+	return defaultWriteTimeout
+}
+
+func (v *Client) attemptConnection(ctx context.Context, cfg autopaho.ClientConfig, u *url.URL) (net.Conn, error) {
+	dialCtx := ctx
+	cancelDial := func() {}
+
+	if cfg.ConnectTimeout > 0 {
+		dialCtx, cancelDial = context.WithTimeout(ctx, cfg.ConnectTimeout)
+	}
+
+	defer cancelDial()
+
+	dialer := &net.Dialer{KeepAlive: defaultTCPKeepAlive}
+
+	var (
+		conn net.Conn
+		err  error
+	)
+
+	switch strings.ToLower(u.Scheme) {
+	case "", "mqtt", "tcp":
+		conn, err = dialer.DialContext(dialCtx, "tcp", u.Host)
+	case "ssl", "tls", "mqtts", "mqtt+ssl", "tcps":
+		conn, err = (&tls.Dialer{NetDialer: dialer, Config: cfg.TlsCfg}).DialContext(dialCtx, "tcp", u.Host)
+	default:
+		return nil, fmt.Errorf("unsupported MQTT broker URL scheme %q", u.Scheme)
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	return &writeDeadlineConn{
+		Conn:         conn,
+		writeTimeout: v.writeTimeout(),
+	}, nil
 }
 
 // reconnectBackoff is the delay before a connection attempt. The v3 client treats the two cases

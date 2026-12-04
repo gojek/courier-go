@@ -16,14 +16,29 @@ type Message struct {
 	CorrelationData []byte
 
 	payloadDecoder Decoder
+	ack            func()
 }
 
 // NewMessageWithDecoder is a helper to create Message, ideally payloadDecoder should not be mutated once created.
 func NewMessageWithDecoder(
 	payloadDecoder Decoder,
 ) *Message {
+	return NewMessageWithDecoderAndAck(payloadDecoder, nil)
+}
+
+// NewMessageWithDecoderAndAck creates a Message with a payload decoder and acknowledgement callback.
+func NewMessageWithDecoderAndAck(payloadDecoder Decoder, ack func()) *Message {
 	return &Message{
 		payloadDecoder: payloadDecoder,
+		ack:            ack,
+	}
+}
+
+// Ack acknowledges the message when WithAutoAckDisabled(true) is set, and does nothing otherwise.
+// Acknowledgements are sent in the order the messages were received.
+func (m *Message) Ack() {
+	if m.ack != nil {
+		m.ack()
 	}
 }
 

@@ -1,6 +1,7 @@
 package mqttv5
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -8,9 +9,11 @@ import (
 	"net/url"
 	"os"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/eclipse/paho.golang/packets"
 	"github.com/eclipse/paho.golang/paho"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -19,12 +22,31 @@ import (
 )
 
 // capturePrinter records what was logged so a test can assert on it.
-type capturePrinter struct{ lines []string }
+type capturePrinter struct {
+	mu    sync.Mutex
+	lines []string
+}
 
-func (c *capturePrinter) Println(v ...interface{}) { c.lines = append(c.lines, fmt.Sprint(v...)) }
+func (c *capturePrinter) Println(v ...interface{}) {
+	c.mu.Lock()
+	c.lines = append(c.lines, fmt.Sprint(v...))
+	c.mu.Unlock()
+}
 
 func (c *capturePrinter) Printf(format string, v ...interface{}) {
+	c.mu.Lock()
 	c.lines = append(c.lines, fmt.Sprintf(format, v...))
+	c.mu.Unlock()
+}
+
+func (c *capturePrinter) snapshot() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	out := make([]string, len(c.lines))
+	copy(out, c.lines)
+
+	return out
 }
 
 func brokerOrSkip(t *testing.T) *url.URL {
@@ -490,4 +512,214 @@ func TestV5_ResumedSessionDeliversQueuedMessage(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the resumed session's queued message was not delivered")
 	}
+}
+
+func TestV5_ManualAck(t *testing.T) {
+	v := New(mqtt.NewClientOptions().SetAutoAckDisabled(true), Options{})
+	assert.True(t, v.config(newToken(), func() {}).EnableManualAcknowledgment)
+
+	// without a live connection Ack must not panic
+	v.AddRoute("t", func(_ mqtt.Client, m mqtt.Message) { m.Ack() })
+	_, err := v.route(paho.PublishReceived{Packet: &paho.Publish{Topic: "t", QoS: 1}})
+	assert.NoError(t, err)
+}
+
+func TestV5_ManualAckEdgeCases(t *testing.T) {
+	t.Run("auto-ack enabled makes Message.Ack a no-op with no logged errors", func(t *testing.T) {
+		v := New(mqtt.NewClientOptions().SetAutoAckDisabled(false), Options{})
+		p := &capturePrinter{}
+		v.errs = p
+
+		cli := paho.NewClient(paho.ClientConfig{})
+		v.AddRoute("t", func(_ mqtt.Client, m mqtt.Message) { m.Ack() })
+
+		handled, err := v.route(paho.PublishReceived{
+			Client: cli,
+			Packet: &paho.Publish{Topic: "t", QoS: 1, PacketID: 1},
+		})
+		require.NoError(t, err)
+		assert.True(t, handled)
+		assert.Empty(t, p.snapshot())
+	})
+
+	t.Run("unmatched QoS 1 message does not stall subsequent manual acks and double Ack is idempotent", func(t *testing.T) {
+		clientConn, serverConn := net.Pipe()
+		defer func() { _ = clientConn.Close() }()
+		defer func() { _ = serverConn.Close() }()
+
+		v := New(mqtt.NewClientOptions().SetAutoAckDisabled(true), Options{})
+		errLogs := &capturePrinter{}
+		v.errs = errLogs
+
+		received := make(chan mqtt.Message, 2)
+		v.AddRoute("handled/topic", func(_ mqtt.Client, m mqtt.Message) { received <- m })
+
+		cli := paho.NewClient(paho.ClientConfig{
+			Conn:                       clientConn,
+			EnableManualAcknowledgment: true,
+			SendAcksInterval:           10 * time.Millisecond,
+			OnPublishReceived:          []func(paho.PublishReceived) (bool, error){v.route},
+		})
+
+		pubacks := make(chan uint16, 4)
+		brokerDone := make(chan struct{})
+		go func() {
+			defer close(brokerDone)
+
+			// 1. Read CONNECT, reply CONNACK.
+			pkt, err := packets.ReadPacket(serverConn)
+			if err != nil || pkt.Type != packets.CONNECT {
+				return
+			}
+			_, _ = (&packets.Connack{Properties: &packets.Properties{}}).WriteTo(serverConn)
+
+			// 2. Send an unmatched QoS 1 PUBLISH (PacketID 1) followed by a handled QoS 1 PUBLISH (PacketID 2).
+			_, _ = (&packets.Publish{Topic: "unmatched/topic", QoS: 1, PacketID: 1, Payload: []byte("drop")}).WriteTo(serverConn)
+			_, _ = (&packets.Publish{Topic: "handled/topic", QoS: 1, PacketID: 2, Payload: []byte("ok")}).WriteTo(serverConn)
+
+			// 3. Collect PUBACKs from the client.
+			for {
+				p, readErr := packets.ReadPacket(serverConn)
+				if readErr != nil {
+					return
+				}
+				if p.Type == packets.PUBACK {
+					pubacks <- p.Content.(*packets.Puback).PacketID
+				}
+			}
+		}()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+
+		_, err := cli.Connect(ctx, &paho.Connect{ClientID: "manual-ack-test", KeepAlive: 60})
+		require.NoError(t, err)
+
+		var msg mqtt.Message
+		select {
+		case msg = <-received:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for handled message")
+		}
+
+		// Calling Ack twice must be idempotent and not log any duplicate-ack error.
+		msg.Ack()
+		msg.Ack()
+
+		gotIDs := make([]uint16, 0, 2)
+		for len(gotIDs) < 2 {
+			select {
+			case id := <-pubacks:
+				gotIDs = append(gotIDs, id)
+			case <-time.After(2 * time.Second):
+				t.Fatalf("timed out waiting for PUBACKs, got %v", gotIDs)
+			}
+		}
+
+		assert.Equal(t, []uint16{1, 2}, gotIDs, "both unmatched and handled messages must be acknowledged in order")
+
+		// Disconnect closes cli.Done(); a late Ack must be ignored without panicking or logging an error.
+		_ = cli.Disconnect(&paho.Disconnect{ReasonCode: 0})
+		<-cli.Done()
+		_ = serverConn.Close()
+		<-brokerDone
+
+		v.ack(cli, &paho.Publish{Topic: "handled/topic", QoS: 1, PacketID: 2})
+
+		// Only the dropped-message log should be present, no ack failure logs.
+		logs := errLogs.snapshot()
+		require.Len(t, logs, 1)
+		assert.Contains(t, logs[0], "unmatched/topic")
+	})
+
+	t.Run("overlapping filters require all matched handlers to Ack before sending PUBACK", func(t *testing.T) {
+		clientConn, serverConn := net.Pipe()
+		defer func() { _ = clientConn.Close() }()
+		defer func() { _ = serverConn.Close() }()
+
+		v := New(mqtt.NewClientOptions().SetAutoAckDisabled(true), Options{})
+		errLogs := &capturePrinter{}
+		v.errs = errLogs
+
+		received := make(chan mqtt.Message, 2)
+		v.AddRoute("devices/+/status", func(_ mqtt.Client, m mqtt.Message) { received <- m })
+		v.AddRoute("devices/#", func(_ mqtt.Client, m mqtt.Message) { received <- m })
+
+		cli := paho.NewClient(paho.ClientConfig{
+			Conn:                       clientConn,
+			EnableManualAcknowledgment: true,
+			SendAcksInterval:           10 * time.Millisecond,
+			OnPublishReceived:          []func(paho.PublishReceived) (bool, error){v.route},
+		})
+
+		pubacks := make(chan uint16, 2)
+		brokerDone := make(chan struct{})
+		go func() {
+			defer close(brokerDone)
+
+			pkt, err := packets.ReadPacket(serverConn)
+			if err != nil || pkt.Type != packets.CONNECT {
+				return
+			}
+			_, _ = (&packets.Connack{Properties: &packets.Properties{}}).WriteTo(serverConn)
+
+			_, _ = (&packets.Publish{Topic: "devices/1/status", QoS: 1, PacketID: 7, Payload: []byte("up")}).WriteTo(serverConn)
+
+			for {
+				p, readErr := packets.ReadPacket(serverConn)
+				if readErr != nil {
+					return
+				}
+				if p.Type == packets.PUBACK {
+					pubacks <- p.Content.(*packets.Puback).PacketID
+				}
+			}
+		}()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+
+		_, err := cli.Connect(ctx, &paho.Connect{ClientID: "overlap-ack-test", KeepAlive: 60})
+		require.NoError(t, err)
+
+		var msg1, msg2 mqtt.Message
+		select {
+		case msg1 = <-received:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for first handler message")
+		}
+		select {
+		case msg2 = <-received:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for second handler message")
+		}
+
+		// Acking only the first handler (even twice) must not send PUBACK yet.
+		msg1.Ack()
+		msg1.Ack()
+
+		select {
+		case id := <-pubacks:
+			t.Fatalf("unexpected early PUBACK for packet %d before second handler acked", id)
+		case <-time.After(100 * time.Millisecond):
+		}
+
+		// Once the second handler also acks, PUBACK must be sent once.
+		msg2.Ack()
+		msg2.Ack()
+
+		select {
+		case id := <-pubacks:
+			assert.Equal(t, uint16(7), id)
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for PUBACK after both handlers acked")
+		}
+
+		_ = cli.Disconnect(&paho.Disconnect{ReasonCode: 0})
+		<-cli.Done()
+		_ = serverConn.Close()
+		<-brokerDone
+
+		assert.Empty(t, errLogs.snapshot())
+	})
 }

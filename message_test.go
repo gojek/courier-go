@@ -11,6 +11,27 @@ import (
 	mqtt "github.com/gojek/paho.mqtt.golang"
 )
 
+func TestMessage_Ack(t *testing.T) {
+	m := NewMessageWithDecoder(nil)
+	m.Ack() // no-op when auto ack is on
+
+	acked := false
+	m.ack = func() { acked = true }
+	m.Ack()
+
+	assert.True(t, acked)
+}
+
+func TestNewMessageWithDecoderAndAck(t *testing.T) {
+	acked := false
+	m := NewMessageWithDecoderAndAck(nil, func() { acked = true })
+	m.Ack()
+	assert.True(t, acked)
+
+	nilAckMsg := NewMessageWithDecoderAndAck(nil, nil)
+	nilAckMsg.Ack() // must not panic
+}
+
 type v5Message struct {
 	mqtt.Message
 	props *mqttv5.PublishProps

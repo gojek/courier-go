@@ -65,7 +65,7 @@ func New(opts *mqtt.ClientOptions, v5 Options) *Client
 New creates an MQTT v5 client from v3 style options plus the v5 only Options. KeepAlive, ConnectTimeout and ConnectRetry\(Interval\) are read from opts, CleanSession is not used.
 
 <a name="Client.AddRoute"></a>
-### func \(\*Client\) [AddRoute](https://github.com/gojek/courier-go/blob/main/internal/mqttv5/client.go#L520)
+### func \(\*Client\) [AddRoute](https://github.com/gojek/courier-go/blob/main/internal/mqttv5/client.go#L521)
 
 ```go
 func (v *Client) AddRoute(topic string, callback mqtt.MessageHandler)
@@ -83,7 +83,7 @@ func (v *Client) Connect() mqtt.Token
 Connect starts connecting, the token completes on first CONNACK. Calling it again before Disconnect returns the token of the attempt already running.
 
 <a name="Client.Disconnect"></a>
-### func \(\*Client\) [Disconnect](https://github.com/gojek/courier-go/blob/main/internal/mqttv5/client.go#L371)
+### func \(\*Client\) [Disconnect](https://github.com/gojek/courier-go/blob/main/internal/mqttv5/client.go#L372)
 
 ```go
 func (v *Client) Disconnect(quiesce uint)
@@ -110,7 +110,7 @@ func (v *Client) IsConnectionOpen() bool
 IsConnectionOpen reports whether the connection to the broker is up.
 
 <a name="Client.Publish"></a>
-### func \(\*Client\) [Publish](https://github.com/gojek/courier-go/blob/main/internal/mqttv5/client.go#L392)
+### func \(\*Client\) [Publish](https://github.com/gojek/courier-go/blob/main/internal/mqttv5/client.go#L393)
 
 ```go
 func (v *Client) Publish(topic string, qos byte, retained bool, payload interface{}) mqtt.Token
@@ -119,7 +119,7 @@ func (v *Client) Publish(topic string, qos byte, retained bool, payload interfac
 Publish publishes without MQTT v5 properties.
 
 <a name="Client.PublishWithProps"></a>
-### func \(\*Client\) [PublishWithProps](https://github.com/gojek/courier-go/blob/main/internal/mqttv5/client.go#L397-L399)
+### func \(\*Client\) [PublishWithProps](https://github.com/gojek/courier-go/blob/main/internal/mqttv5/client.go#L398-L400)
 
 ```go
 func (v *Client) PublishWithProps(topic string, qos byte, retained bool, payload interface{}, props *PublishProps) mqtt.Token
@@ -128,7 +128,7 @@ func (v *Client) PublishWithProps(topic string, qos byte, retained bool, payload
 PublishWithProps publishes with the given MQTT v5 properties.
 
 <a name="Client.PublishWithPropsContext"></a>
-### func \(\*Client\) [PublishWithPropsContext](https://github.com/gojek/courier-go/blob/main/internal/mqttv5/client.go#L404-L406)
+### func \(\*Client\) [PublishWithPropsContext](https://github.com/gojek/courier-go/blob/main/internal/mqttv5/client.go#L405-L407)
 
 ```go
 func (v *Client) PublishWithPropsContext(ctx context.Context, topic string, qos byte, retained bool, payload interface{}, props *PublishProps) mqtt.Token
@@ -137,7 +137,7 @@ func (v *Client) PublishWithPropsContext(ctx context.Context, topic string, qos 
 PublishWithPropsContext publishes with the given properties, ending the call when ctx ends.
 
 <a name="Client.Subscribe"></a>
-### func \(\*Client\) [Subscribe](https://github.com/gojek/courier-go/blob/main/internal/mqttv5/client.go#L449)
+### func \(\*Client\) [Subscribe](https://github.com/gojek/courier-go/blob/main/internal/mqttv5/client.go#L450)
 
 ```go
 func (v *Client) Subscribe(topic string, qos byte, callback mqtt.MessageHandler) mqtt.Token
@@ -146,7 +146,7 @@ func (v *Client) Subscribe(topic string, qos byte, callback mqtt.MessageHandler)
 Subscribe subscribes to a single topic filter.
 
 <a name="Client.SubscribeMultiple"></a>
-### func \(\*Client\) [SubscribeMultiple](https://github.com/gojek/courier-go/blob/main/internal/mqttv5/client.go#L454)
+### func \(\*Client\) [SubscribeMultiple](https://github.com/gojek/courier-go/blob/main/internal/mqttv5/client.go#L455)
 
 ```go
 func (v *Client) SubscribeMultiple(filters map[string]byte, callback mqtt.MessageHandler) mqtt.Token
@@ -155,7 +155,7 @@ func (v *Client) SubscribeMultiple(filters map[string]byte, callback mqtt.Messag
 SubscribeMultiple subscribes to multiple topic filters.
 
 <a name="Client.SubscribeMultipleContext"></a>
-### func \(\*Client\) [SubscribeMultipleContext](https://github.com/gojek/courier-go/blob/main/internal/mqttv5/client.go#L462-L464)
+### func \(\*Client\) [SubscribeMultipleContext](https://github.com/gojek/courier-go/blob/main/internal/mqttv5/client.go#L463-L465)
 
 ```go
 func (v *Client) SubscribeMultipleContext(ctx context.Context, filters map[string]byte, callback mqtt.MessageHandler) mqtt.Token
@@ -164,7 +164,7 @@ func (v *Client) SubscribeMultipleContext(ctx context.Context, filters map[strin
 SubscribeMultipleContext subscribes to multiple topic filters, ending the call when ctx ends. The route is registered immediately even if the client is not yet connected, so a handler added before Connect sees whatever a resumed session already had queued; the broker gets the wire SUBSCRIBE once connected, unless the session resumed and already has it.
 
 <a name="Client.Unsubscribe"></a>
-### func \(\*Client\) [Unsubscribe](https://github.com/gojek/courier-go/blob/main/internal/mqttv5/client.go#L499)
+### func \(\*Client\) [Unsubscribe](https://github.com/gojek/courier-go/blob/main/internal/mqttv5/client.go#L500)
 
 ```go
 func (v *Client) Unsubscribe(topics ...string) mqtt.Token
@@ -173,7 +173,7 @@ func (v *Client) Unsubscribe(topics ...string) mqtt.Token
 Unsubscribe removes the subscriptions for the topic filters.
 
 <a name="Client.UnsubscribeContext"></a>
-### func \(\*Client\) [UnsubscribeContext](https://github.com/gojek/courier-go/blob/main/internal/mqttv5/client.go#L504)
+### func \(\*Client\) [UnsubscribeContext](https://github.com/gojek/courier-go/blob/main/internal/mqttv5/client.go#L505)
 
 ```go
 func (v *Client) UnsubscribeContext(ctx context.Context, topics ...string) mqtt.Token

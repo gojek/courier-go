@@ -631,4 +631,95 @@ func TestV5_ManualAckEdgeCases(t *testing.T) {
 		require.Len(t, logs, 1)
 		assert.Contains(t, logs[0], "unmatched/topic")
 	})
+
+	t.Run("overlapping filters require all matched handlers to Ack before sending PUBACK", func(t *testing.T) {
+		clientConn, serverConn := net.Pipe()
+		defer func() { _ = clientConn.Close() }()
+		defer func() { _ = serverConn.Close() }()
+
+		v := New(mqtt.NewClientOptions().SetAutoAckDisabled(true), Options{})
+		errLogs := &capturePrinter{}
+		v.errs = errLogs
+
+		received := make(chan mqtt.Message, 2)
+		v.AddRoute("devices/+/status", func(_ mqtt.Client, m mqtt.Message) { received <- m })
+		v.AddRoute("devices/#", func(_ mqtt.Client, m mqtt.Message) { received <- m })
+
+		cli := paho.NewClient(paho.ClientConfig{
+			Conn:                       clientConn,
+			EnableManualAcknowledgment: true,
+			SendAcksInterval:           10 * time.Millisecond,
+			OnPublishReceived:          []func(paho.PublishReceived) (bool, error){v.route},
+		})
+
+		pubacks := make(chan uint16, 2)
+		brokerDone := make(chan struct{})
+		go func() {
+			defer close(brokerDone)
+
+			pkt, err := packets.ReadPacket(serverConn)
+			if err != nil || pkt.Type != packets.CONNECT {
+				return
+			}
+			_, _ = (&packets.Connack{Properties: &packets.Properties{}}).WriteTo(serverConn)
+
+			_, _ = (&packets.Publish{Topic: "devices/1/status", QoS: 1, PacketID: 7, Payload: []byte("up")}).WriteTo(serverConn)
+
+			for {
+				p, readErr := packets.ReadPacket(serverConn)
+				if readErr != nil {
+					return
+				}
+				if p.Type == packets.PUBACK {
+					pubacks <- p.Content.(*packets.Puback).PacketID
+				}
+			}
+		}()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+
+		_, err := cli.Connect(ctx, &paho.Connect{ClientID: "overlap-ack-test", KeepAlive: 60})
+		require.NoError(t, err)
+
+		var msg1, msg2 mqtt.Message
+		select {
+		case msg1 = <-received:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for first handler message")
+		}
+		select {
+		case msg2 = <-received:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for second handler message")
+		}
+
+		// Acking only the first handler (even twice) must not send PUBACK yet.
+		msg1.Ack()
+		msg1.Ack()
+
+		select {
+		case id := <-pubacks:
+			t.Fatalf("unexpected early PUBACK for packet %d before second handler acked", id)
+		case <-time.After(100 * time.Millisecond):
+		}
+
+		// Once the second handler also acks, PUBACK must be sent once.
+		msg2.Ack()
+		msg2.Ack()
+
+		select {
+		case id := <-pubacks:
+			assert.Equal(t, uint16(7), id)
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for PUBACK after both handlers acked")
+		}
+
+		_ = cli.Disconnect(&paho.Disconnect{ReasonCode: 0})
+		<-cli.Done()
+		_ = serverConn.Close()
+		<-brokerDone
+
+		assert.Empty(t, errLogs.snapshot())
+	})
 }

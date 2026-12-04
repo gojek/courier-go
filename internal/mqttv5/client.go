@@ -562,17 +562,25 @@ func (v *Client) route(pr paho.PublishReceived) (bool, error) {
 		return false, nil
 	}
 
-	var ackFn func()
+	var remaining atomic.Int32
 
-	if v.opts.AutoAckDisabled {
-		var once sync.Once
-
-		ackFn = func() {
-			once.Do(func() { v.ack(pr.Client, pr.Packet) })
-		}
-	}
+	remaining.Store(int32(len(handlers)))
 
 	for _, h := range handlers {
+		var ackFn func()
+
+		if v.opts.AutoAckDisabled {
+			var once sync.Once
+
+			ackFn = func() {
+				once.Do(func() {
+					if remaining.Add(-1) == 0 {
+						v.ack(pr.Client, pr.Packet)
+					}
+				})
+			}
+		}
+
 		h(v, &message{p: pr.Packet, ack: ackFn})
 	}
 

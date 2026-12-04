@@ -191,10 +191,11 @@ func WithConnectTimeout(duration time.Duration) ClientOption {
 // WithWriteTimeout limits how long the client will wait when trying to publish, subscribe or unsubscribe on topic
 // when a context deadline is not set while calling Publisher.Publish, Subscriber.Subscribe,
 // Subscriber.SubscribeMultiple or Unsubscriber.Unsubscribe.
-// Ignored for MQTTv5, where WithAckTimeout bounds the call instead.
+// For MQTTv5, it sets the per-write socket deadline (defaulting to min(5s, PacketTimeout/2) when unset).
 func WithWriteTimeout(duration time.Duration) ClientOption {
 	return optionFunc(func(o *clientOptions) {
 		o.writeTimeout = duration
+		o.writeTimeoutSet = true
 	})
 }
 
@@ -256,6 +257,8 @@ func WithExponentialStartOptions(options ...StartOption) ClientOption {
 	})
 }
 
+// WithAckTimeout sets the maximum duration to wait for broker acknowledgements (PUBACK/PUBREC/PUBCOMP,
+// SUBACK, UNSUBACK, and PINGRESP). On MQTTv5, PINGRESP waits at most min(AckTimeout, 10s), matching MQTTv311.
 func WithAckTimeout(duration time.Duration) ClientOption {
 	return optionFunc(func(o *clientOptions) {
 		o.ackTimeout = duration
@@ -306,7 +309,7 @@ type clientOptions struct {
 
 	autoReconnect, maintainOrder, cleanSession,
 	multiConnectionMode, resumeSubscriptions,
-	poolEnabled bool
+	poolEnabled, writeTimeoutSet bool
 
 	connectTimeout, writeTimeout, keepAlive,
 	maxReconnectInterval, gracefulShutdownPeriod,

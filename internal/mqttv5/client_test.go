@@ -2,9 +2,15 @@ package mqttv5
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"math"
+	"math/big"
 	"net"
 	"net/url"
 	"os"
@@ -13,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/eclipse/paho.golang/autopaho"
 	"github.com/eclipse/paho.golang/packets"
 	"github.com/eclipse/paho.golang/paho"
 	"github.com/stretchr/testify/assert"
@@ -524,6 +531,90 @@ func TestV5_ManualAck(t *testing.T) {
 	assert.NoError(t, err)
 }
 
+func TestV5_TimeoutDerivation(t *testing.T) {
+	t.Run("pingTimeout matches v3 min(AckTimeout, 10s) semantics", func(t *testing.T) {
+		assert.Equal(t, defaultPingTimeout, New(mqtt.NewClientOptions(), Options{}).pingTimeout())
+		assert.Equal(t, 2*time.Second, New(mqtt.NewClientOptions().SetAckTimeout(2*time.Second), Options{}).pingTimeout())
+		assert.Equal(t, defaultPingTimeout, New(mqtt.NewClientOptions().SetAckTimeout(30*time.Second), Options{}).pingTimeout())
+
+		cfg := New(mqtt.NewClientOptions().SetAckTimeout(3*time.Second), Options{}).config(newToken(), func() {})
+		pinger, ok := cfg.PingHandler.(*timeoutPinger)
+		require.True(t, ok)
+		assert.Equal(t, 3*time.Second, pinger.respTimeout)
+	})
+
+	t.Run("writeTimeout defaults below PacketTimeout and respects explicit override", func(t *testing.T) {
+		assert.Equal(t, defaultWriteTimeout, New(mqtt.NewClientOptions(), Options{}).writeTimeout())
+		assert.Equal(t, 2*time.Second, New(mqtt.NewClientOptions().SetAckTimeout(4*time.Second), Options{}).writeTimeout())
+		assert.Equal(t, 8*time.Second, New(
+			mqtt.NewClientOptions().SetAckTimeout(4*time.Second),
+			Options{WriteTimeout: 8 * time.Second},
+		).writeTimeout())
+	})
+}
+
+func TestV5_AttemptConnection(t *testing.T) {
+	t.Run("tcp wraps connection with writeDeadlineConn", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		defer func() { _ = ln.Close() }()
+
+		go func() {
+			c, acceptErr := ln.Accept()
+			if acceptErr == nil {
+				_ = c.Close()
+			}
+		}()
+
+		v := New(mqtt.NewClientOptions().SetAckTimeout(4*time.Second), Options{})
+		u := &url.URL{Scheme: "tcp", Host: ln.Addr().String()}
+		conn, err := v.attemptConnection(context.Background(), autopaho.ClientConfig{ConnectTimeout: time.Second}, u)
+		require.NoError(t, err)
+		defer func() { _ = conn.Close() }()
+
+		wc, ok := conn.(*writeDeadlineConn)
+		require.True(t, ok)
+		assert.Equal(t, 2*time.Second, wc.writeTimeout)
+	})
+
+	t.Run("tls wraps tls.Conn with writeDeadlineConn", func(t *testing.T) {
+		cert := selfSignedTestCert(t)
+		ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{cert}})
+		require.NoError(t, err)
+		defer func() { _ = ln.Close() }()
+
+		go func() {
+			c, acceptErr := ln.Accept()
+			if acceptErr == nil {
+				_ = c.(*tls.Conn).Handshake()
+				_ = c.Close()
+			}
+		}()
+
+		v := New(mqtt.NewClientOptions(), Options{WriteTimeout: 3 * time.Second})
+		u := &url.URL{Scheme: "tls", Host: ln.Addr().String()}
+		cfg := autopaho.ClientConfig{
+			ConnectTimeout: time.Second,
+			TlsCfg:         &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // test self-signed cert
+		}
+		conn, err := v.attemptConnection(context.Background(), cfg, u)
+		require.NoError(t, err)
+		defer func() { _ = conn.Close() }()
+
+		wc, ok := conn.(*writeDeadlineConn)
+		require.True(t, ok)
+		assert.Equal(t, 3*time.Second, wc.writeTimeout)
+		_, isTLS := wc.Conn.(*tls.Conn)
+		assert.True(t, isTLS)
+	})
+
+	t.Run("unsupported scheme returns error", func(t *testing.T) {
+		v := New(mqtt.NewClientOptions(), Options{})
+		_, err := v.attemptConnection(context.Background(), autopaho.ClientConfig{}, &url.URL{Scheme: "ws", Host: "127.0.0.1:1883"})
+		require.ErrorContains(t, err, "unsupported MQTT broker URL scheme")
+	})
+}
+
 func TestV5_ManualAckEdgeCases(t *testing.T) {
 	t.Run("auto-ack enabled makes Message.Ack a no-op with no logged errors", func(t *testing.T) {
 		v := New(mqtt.NewClientOptions().SetAutoAckDisabled(false), Options{})
@@ -722,4 +813,22 @@ func TestV5_ManualAckEdgeCases(t *testing.T) {
 
 		assert.Empty(t, errLogs.snapshot())
 	})
+}
+
+func selfSignedTestCert(t *testing.T) tls.Certificate {
+	t.Helper()
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	require.NoError(t, err)
+
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
 }

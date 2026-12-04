@@ -316,8 +316,8 @@ func TestClient_watchAddressUpdates(t *testing.T) {
 
 				wg.Wait()
 
-				assert.Eventually(t, func() bool {
-					return oldClient.AssertExpectations(t)
+				assert.EventuallyWithT(t, func(collect *assert.CollectT) {
+					oldClient.AssertExpectations(mockCollectT{collect})
 				}, time.Second, 100*time.Millisecond)
 
 				if !tt.closeDoneChan {
@@ -412,13 +412,19 @@ func TestClient_watchAddressUpdates(t *testing.T) {
 				close(dc)
 				close(uc)
 
-				assert.Eventually(t, func() bool {
-					return ml.AssertExpectations(t)
+				assert.EventuallyWithT(t, func(collect *assert.CollectT) {
+					ml.AssertExpectations(mockCollectT{collect})
 				}, time.Second, 100*time.Millisecond)
 			})
 		}
 	})
 }
+
+type mockCollectT struct {
+	*assert.CollectT
+}
+
+func (mockCollectT) Logf(string, ...any) {}
 
 type resolver struct {
 	updateChan chan []TCPAddress
@@ -612,22 +618,30 @@ func TestClient_AddressUpdates(t *testing.T) {
 			return m
 		})
 
+		c.clientMu.RLock()
+		prevClients := make(map[string]*internalState, len(c.mqttClients))
+		for addr, mc := range c.mqttClients {
+			prevClients[addr] = mc
+		}
+		c.clientMu.RUnlock()
+
 		go func() { ch <- []TCPAddress{testBrokerAddress, testBrokerAddress2} }()
 
 		wantAddrs := []string{
 			fmt.Sprintf("%s-%d", testBrokerAddress.String(), 0),
 			fmt.Sprintf("%s-%d", testBrokerAddress2.String(), 1),
 		}
-		assert.Eventually(t, func() bool {
+		assert.EventuallyWithT(t, func(collect *assert.CollectT) {
 			c.clientMu.RLock()
 			defer c.clientMu.RUnlock()
 
 			var actual []string
-			for addr := range c.mqttClients {
+			for addr, mc := range c.mqttClients {
 				actual = append(actual, addr)
+				assert.NotSame(collect, prevClients[addr], mc)
 			}
 
-			return assert.ElementsMatch(t, wantAddrs, actual)
+			assert.ElementsMatch(collect, wantAddrs, actual)
 		}, time.Second, 100*time.Millisecond)
 
 		mcks := aggregateMocks(mckCh)
@@ -719,22 +733,30 @@ func TestClient_AddressUpdates(t *testing.T) {
 			return m
 		})
 
+		c.clientMu.RLock()
+		prevClients := make(map[string]*internalState, len(c.mqttClients))
+		for addr, mc := range c.mqttClients {
+			prevClients[addr] = mc
+		}
+		c.clientMu.RUnlock()
+
 		go func() { ch <- []TCPAddress{testBrokerAddress, testBrokerAddress2} }()
 
 		wantAddrs := []string{
 			fmt.Sprintf("%s-%d", testBrokerAddress.String(), 0),
 			fmt.Sprintf("%s-%d", testBrokerAddress2.String(), 1),
 		}
-		assert.Eventually(t, func() bool {
+		assert.EventuallyWithT(t, func(collect *assert.CollectT) {
 			c.clientMu.RLock()
 			defer c.clientMu.RUnlock()
 
 			var actual []string
-			for addr := range c.mqttClients {
+			for addr, mc := range c.mqttClients {
 				actual = append(actual, addr)
+				assert.NotSame(collect, prevClients[addr], mc)
 			}
 
-			return assert.ElementsMatch(t, wantAddrs, actual)
+			assert.ElementsMatch(collect, wantAddrs, actual)
 		}, time.Second, 100*time.Millisecond)
 
 		for i := 0; i < 2; i++ {

@@ -401,10 +401,15 @@ func onConnectHandler(client PubSub, o *clientOptions) mqtt.OnConnectHandler {
 // newMQTTClient creates the v5 client when MQTTv5 is configured, otherwise the (overridable) v3.1.1 client.
 func newMQTTClient(o *clientOptions, opts *mqtt.ClientOptions) mqtt.Client {
 	if o.mqttVersion == MQTTv5 {
-		return mqttv5.New(opts, mqttv5.Options{
+		v5Opts := mqttv5.Options{
 			CleanStart:            o.cleanStart,
 			SessionExpiryInterval: o.sessionExpiryInterval,
-		})
+		}
+		if o.writeTimeoutSet {
+			v5Opts.WriteTimeout = o.writeTimeout
+		}
+
+		return mqttv5.New(opts, v5Opts)
 	}
 
 	return newClientFunc.Load().(func(*mqtt.ClientOptions) mqtt.Client)(opts)

@@ -255,8 +255,8 @@ func TestNewClientWithCredentialFetcher(t *testing.T) {
 
 		assert.NoError(t, c.Start())
 
-		assert.Eventually(t, func() bool {
-			return ml.AssertExpectations(t)
+		assert.EventuallyWithT(t, func(collect *assert.CollectT) {
+			ml.AssertExpectations(mockCollectT{collect})
 		}, 10*time.Second, 250*time.Millisecond)
 
 		c.Stop()

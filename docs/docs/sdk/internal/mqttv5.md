@@ -37,7 +37,7 @@ var ErrNotStarted = errors.New("courier: mqtt v5 client not connected")
 ```
 
 <a name="SubscriptionApplied"></a>
-## func [SubscriptionApplied](https://github.com/gojek/courier-go/blob/main/internal/mqttv5/subscriptions.go#L206)
+## func [SubscriptionApplied](https://github.com/gojek/courier-go/blob/main/internal/mqttv5/subscriptions.go#L215)
 
 ```go
 func SubscriptionApplied(err error, topic string) bool
@@ -68,7 +68,7 @@ func New(opts *mqtt.ClientOptions, v5 Options) *Client
 New creates an MQTT v5 client from v3 style options plus the v5 only Options. KeepAlive, ConnectTimeout and ConnectRetry\(Interval\) are read from opts, CleanSession is not used.
 
 <a name="Client.AddRoute"></a>
-### func \(\*Client\) [AddRoute](https://github.com/gojek/courier-go/blob/main/internal/mqttv5/client.go#L416)
+### func \(\*Client\) [AddRoute](https://github.com/gojek/courier-go/blob/main/internal/mqttv5/client.go#L419)
 
 ```go
 func (v *Client) AddRoute(topic string, callback mqtt.MessageHandler)
@@ -86,7 +86,7 @@ func (v *Client) Connect() mqtt.Token
 Connect starts connecting, the token completes on first CONNACK. Calling it again while a connection manager is running joins that attempt.
 
 <a name="Client.Disconnect"></a>
-### func \(\*Client\) [Disconnect](https://github.com/gojek/courier-go/blob/main/internal/mqttv5/client.go#L343)
+### func \(\*Client\) [Disconnect](https://github.com/gojek/courier-go/blob/main/internal/mqttv5/client.go#L344)
 
 ```go
 func (v *Client) Disconnect(quiesce uint)
@@ -113,7 +113,7 @@ func (v *Client) IsConnectionOpen() bool
 IsConnectionOpen reports whether the connection to the broker is up.
 
 <a name="Client.Publish"></a>
-### func \(\*Client\) [Publish](https://github.com/gojek/courier-go/blob/main/internal/mqttv5/client.go#L365)
+### func \(\*Client\) [Publish](https://github.com/gojek/courier-go/blob/main/internal/mqttv5/client.go#L368)
 
 ```go
 func (v *Client) Publish(topic string, qos byte, retained bool, payload interface{}) mqtt.Token
@@ -122,7 +122,7 @@ func (v *Client) Publish(topic string, qos byte, retained bool, payload interfac
 Publish publishes a message.
 
 <a name="Client.Subscribe"></a>
-### func \(\*Client\) [Subscribe](https://github.com/gojek/courier-go/blob/main/internal/mqttv5/client.go#L399)
+### func \(\*Client\) [Subscribe](https://github.com/gojek/courier-go/blob/main/internal/mqttv5/client.go#L402)
 
 ```go
 func (v *Client) Subscribe(topic string, qos byte, callback mqtt.MessageHandler) mqtt.Token
@@ -131,7 +131,7 @@ func (v *Client) Subscribe(topic string, qos byte, callback mqtt.MessageHandler)
 Subscribe subscribes to a single topic filter.
 
 <a name="Client.SubscribeMultiple"></a>
-### func \(\*Client\) [SubscribeMultiple](https://github.com/gojek/courier-go/blob/main/internal/mqttv5/client.go#L406)
+### func \(\*Client\) [SubscribeMultiple](https://github.com/gojek/courier-go/blob/main/internal/mqttv5/client.go#L409)
 
 ```go
 func (v *Client) SubscribeMultiple(filters map[string]byte, callback mqtt.MessageHandler) mqtt.Token
@@ -140,7 +140,7 @@ func (v *Client) SubscribeMultiple(filters map[string]byte, callback mqtt.Messag
 SubscribeMultiple subscribes to multiple topic filters. The route is registered immediately even if the client is not yet connected, so a handler added before Connect sees whatever a resumed session already had queued. Pending filters are sent once connected.
 
 <a name="Client.Unsubscribe"></a>
-### func \(\*Client\) [Unsubscribe](https://github.com/gojek/courier-go/blob/main/internal/mqttv5/client.go#L411)
+### func \(\*Client\) [Unsubscribe](https://github.com/gojek/courier-go/blob/main/internal/mqttv5/client.go#L414)
 
 ```go
 func (v *Client) Unsubscribe(topics ...string) mqtt.Token

@@ -61,7 +61,7 @@ type Client struct {
 	lastAttempt time.Time
 	lastDelay   time.Duration
 
-	subOps chan struct{} // Serializes broker subscription changes and replay, not message delivery.
+	subOps chan struct{} // Serialises broker subscription changes and replay, not message delivery.
 
 	mu           sync.Mutex
 	cm           *autopaho.ConnectionManager
@@ -200,6 +200,7 @@ func (v *Client) connectionUp(cm *autopaho.ConnectionManager, ack *paho.Connack)
 
 	v.up.Store(true)
 	v.reconnecting.Store(false)
+
 	v.connection++
 
 	if v.session == 0 || !ack.SessionPresent {
@@ -345,6 +346,7 @@ func (v *Client) Disconnect(quiesce uint) {
 	v.closed = true
 	v.up.Store(false)
 	cm, cancel := v.cm, v.cancel
+
 	if v.connectToken != nil {
 		v.connectToken.complete(ErrNotStarted)
 	}
@@ -358,6 +360,7 @@ func (v *Client) Disconnect(quiesce uint) {
 	defer stop()
 
 	_ = cm.Disconnect(ctx)
+
 	cancel()
 }
 

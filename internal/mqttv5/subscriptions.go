@@ -56,6 +56,7 @@ func (v *Client) subscribe(ctx context.Context, filters map[string]byte, cb mqtt
 		}
 
 		v.subs[topic] = subscription{qos: qos, cb: cb}
+
 		topics = append(topics, topic)
 		subs = append(subs, paho.SubscribeOptions{Topic: topic, QoS: qos})
 	}
@@ -66,6 +67,7 @@ func (v *Client) subscribe(ctx context.Context, filters map[string]byte, cb mqtt
 	}
 
 	var reasons []byte
+
 	resp, err := cm.Subscribe(ctx, &paho.Subscribe{Subscriptions: subs})
 	if resp != nil {
 		reasons = resp.Reasons
@@ -112,6 +114,7 @@ func (v *Client) unsubscribe(ctx context.Context, topics []string) mqtt.Token {
 		}
 
 		var reasons []byte
+
 		resp, err := cm.Unsubscribe(ctx, &paho.Unsubscribe{Topics: topics})
 		if resp != nil {
 			reasons = resp.Reasons
@@ -174,7 +177,13 @@ func (v *Client) pendingSubscriptions(
 		return 0, nil
 	}
 
-	var subs []paho.SubscribeOptions
+	// A new session needs a full replay. A resumed session often has no pending filters.
+	capacity := 0
+	if !sessionPresent {
+		capacity = len(v.subs)
+	}
+
+	subs := make([]paho.SubscribeOptions, 0, capacity)
 
 	for topic, s := range v.subs {
 		if s.noSub || s.confirmedSession == v.session {
@@ -230,11 +239,13 @@ func subscriptionAck(op string, topics []string, reasons []byte, err error) erro
 	if err == nil {
 		err = firstFailure(op, reasons)
 	}
+
 	if err == nil {
 		return nil
 	}
 
 	applied := make(map[string]struct{})
+
 	for i, code := range reasons {
 		if code < reasonFailure {
 			applied[topics[i]] = struct{}{}

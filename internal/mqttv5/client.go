@@ -41,8 +41,9 @@ var ErrNotStarted = errors.New("courier: mqtt v5 client not connected")
 var nowFunc = time.Now
 
 type subscription struct {
-	qos byte
-	cb  mqtt.MessageHandler
+	qos              byte
+	cb               mqtt.MessageHandler
+	confirmedSession uint64
 	// from AddRoute, which registers a handler without subscribing
 	noSub bool
 }
@@ -60,16 +61,18 @@ type Client struct {
 	lastAttempt time.Time
 	lastDelay   time.Duration
 
-	connectMu sync.Mutex
+	subOps chan struct{} // Serializes broker subscription changes and replay, not message delivery.
 
 	mu           sync.Mutex
 	cm           *autopaho.ConnectionManager
 	cancel       context.CancelFunc
 	connectToken *token
 	subs         map[string]subscription
+	connection   uint64 // Increments on each successful connection.
+	session      uint64 // Increments only when the broker starts a new session.
 
 	up           atomic.Bool
-	closed       atomic.Bool
+	closed       bool // Protected by mu.
 	reconnecting atomic.Bool
 }
 
@@ -89,6 +92,7 @@ func New(opts *mqtt.ClientOptions, v5 Options) *Client {
 		opts:   opts,
 		v5:     v5,
 		errs:   log.NOOPLogger{},
+		subOps: make(chan struct{}, 1),
 		subs:   map[string]subscription{},
 	}
 }
@@ -100,23 +104,26 @@ func (v *Client) IsConnected() bool { return v.up.Load() }
 func (v *Client) IsConnectionOpen() bool { return v.up.Load() }
 
 // Connect starts connecting, the token completes on first CONNACK.
-// Calling it again before Disconnect returns the token of the attempt already running.
+// Calling it again while a connection manager is running joins that attempt.
 func (v *Client) Connect() mqtt.Token {
-	v.connectMu.Lock()
-	defer v.connectMu.Unlock()
-
 	v.mu.Lock()
-	running, t := v.cm != nil && !v.closed.Load(), v.connectToken
-	v.mu.Unlock()
+	defer v.mu.Unlock()
 
-	// a second manager would keep retrying under the same client ID and take over the first one's session
-	if running {
-		return t
+	if v.cm != nil {
+		select {
+		case <-v.cm.Done():
+			// A failed or stopped manager no longer owns the client ID.
+		default:
+			if v.closed {
+				return completed(ErrNotStarted)
+			}
+
+			return v.connectToken
+		}
 	}
 
-	t = newToken()
-
-	v.closed.Store(false)
+	t := newToken()
+	v.closed = false
 	v.reconnecting.Store(false)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -129,9 +136,7 @@ func (v *Client) Connect() mqtt.Token {
 		return t
 	}
 
-	v.mu.Lock()
 	v.cm, v.cancel, v.connectToken = cm, cancel, t
-	v.mu.Unlock()
 
 	return t
 }
@@ -151,19 +156,7 @@ func (v *Client) config(connectToken *token, cancel context.CancelFunc) autopaho
 		ConnectTimeout:                o.ConnectTimeout,
 		ReconnectBackoff:              v.reconnectBackoff,
 		ConnectPacketBuilder:          v.credentials,
-		OnConnectionUp: func(cm *autopaho.ConnectionManager, ack *paho.Connack) {
-			v.up.Store(true)
-			v.reconnecting.Store(false)
-			connectToken.complete(nil)
-
-			if !ack.SessionPresent {
-				go v.resubscribe(cm)
-			}
-
-			if o.OnConnect != nil {
-				go o.OnConnect(v)
-			}
-		},
+		OnConnectionUp:                v.connectionUp,
 		OnConnectError: func(err error) {
 			if v.reconnecting.Load() {
 				// v3 calls OnReconnecting before every retry, autopaho only reports after each failed attempt.
@@ -183,20 +176,51 @@ func (v *Client) config(connectToken *token, cancel context.CancelFunc) autopaho
 			ClientID:          o.ClientID,
 			PacketTimeout:     o.AckTimeout,
 			OnPublishReceived: []func(paho.PublishReceived) (bool, error){v.route},
-			OnClientError:     func(err error) { v.connectionLost(err, cancel) },
+			OnClientError:     func(err error) { v.connectionLost(connectToken, err, cancel) },
 			OnServerDisconnect: func(d *paho.Disconnect) {
-				v.connectionLost(fmt.Errorf("courier: server disconnected, reason code 0x%x", d.ReasonCode), cancel)
+				err := fmt.Errorf("courier: server disconnected, reason code 0x%x", d.ReasonCode)
+				v.connectionLost(connectToken, err, cancel)
 			},
 		},
 	}
 
-	if secs := v.v5.SessionExpiryInterval / time.Second; secs > math.MaxUint32 {
-		cfg.SessionExpiryInterval = math.MaxUint32
-	} else {
-		cfg.SessionExpiryInterval = uint32(secs)
-	}
+	secs := v.v5.SessionExpiryInterval / time.Second
+	cfg.SessionExpiryInterval = uint32(min(max(secs, 0), math.MaxUint32))
 
 	return cfg
+}
+
+func (v *Client) connectionUp(cm *autopaho.ConnectionManager, ack *paho.Connack) {
+	v.mu.Lock()
+	if v.closed || v.cm != cm {
+		v.mu.Unlock()
+
+		return
+	}
+
+	v.up.Store(true)
+	v.reconnecting.Store(false)
+	v.connection++
+
+	if v.session == 0 || !ack.SessionPresent {
+		v.session++
+	}
+
+	connection := v.connection
+	v.connectToken.complete(nil)
+	v.mu.Unlock()
+
+	go func() {
+		v.resubscribe(cm, connection, ack.SessionPresent)
+
+		v.mu.Lock()
+		current := v.connection == connection && v.up.Load()
+		v.mu.Unlock()
+
+		if current && v.opts.OnConnect != nil {
+			v.opts.OnConnect(v)
+		}
+	}()
 }
 
 // reconnectBackoff is the delay before a connection attempt. The v3 client treats the two cases
@@ -269,16 +293,20 @@ func (v *Client) credentials(c *paho.Connect, _ *url.URL) (*paho.Connect, error)
 }
 
 // connectionLost can be called several times for one drop, only the first after a successful connect is acted on.
-func (v *Client) connectionLost(err error, cancel context.CancelFunc) {
-	if !v.up.Swap(false) || v.closed.Load() {
+func (v *Client) connectionLost(t *token, err error, cancel context.CancelFunc) {
+	v.mu.Lock()
+	if v.connectToken != t || v.closed || !v.up.Swap(false) {
+		v.mu.Unlock()
+
 		return
 	}
+
+	v.reconnecting.Store(true)
+	v.mu.Unlock()
 
 	if !v.opts.AutoReconnect {
 		cancel() // autopaho always reconnects unless cancelled
 	}
-
-	v.reconnecting.Store(true)
 
 	go func() {
 		if v.opts.OnConnectionLost != nil {
@@ -289,33 +317,6 @@ func (v *Client) connectionLost(err error, cancel context.CancelFunc) {
 			v.opts.OnReconnecting(v, v.opts)
 		}
 	}()
-}
-
-// resubscribe restores subscriptions the broker did not retain across the reconnect.
-func (v *Client) resubscribe(cm *autopaho.ConnectionManager) {
-	v.mu.Lock()
-	subs := make([]paho.SubscribeOptions, 0, len(v.subs))
-
-	for topic, s := range v.subs {
-		if s.noSub {
-			continue
-		}
-
-		subs = append(subs, paho.SubscribeOptions{Topic: topic, QoS: s.qos})
-	}
-	v.mu.Unlock()
-
-	if len(subs) == 0 {
-		return
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), v.opTimeout())
-	defer cancel()
-
-	resp, err := cm.Subscribe(ctx, &paho.Subscribe{Subscriptions: subs})
-
-	// Nothing can return this failure to a caller, and the client stays connected but deaf.
-	logResubscribeFailures(v.errs, subs, resp, err)
 }
 
 // logResubscribeFailures reports a resubscribe the broker refused, naming each topic it refused.
@@ -340,10 +341,13 @@ func logResubscribeFailures(errs log.Logger, subs []paho.SubscribeOptions, resp 
 
 // Disconnect ends the connection, quiesce is the time in milliseconds allowed for a clean shutdown.
 func (v *Client) Disconnect(quiesce uint) {
-	v.closed.Store(true)
-
 	v.mu.Lock()
+	v.closed = true
+	v.up.Store(false)
 	cm, cancel := v.cm, v.cancel
+	if v.connectToken != nil {
+		v.connectToken.complete(ErrNotStarted)
+	}
 	v.mu.Unlock()
 
 	if cm == nil {
@@ -354,9 +358,7 @@ func (v *Client) Disconnect(quiesce uint) {
 	defer stop()
 
 	_ = cm.Disconnect(ctx)
-
 	cancel()
-	v.up.Store(false)
 }
 
 // Publish publishes a message.
@@ -400,83 +402,32 @@ func (v *Client) Subscribe(topic string, qos byte, callback mqtt.MessageHandler)
 
 // SubscribeMultiple subscribes to multiple topic filters. The route is registered
 // immediately even if the client is not yet connected, so a handler added before Connect
-// sees whatever a resumed session already had queued; the broker gets the wire SUBSCRIBE
-// once connected, unless the session resumed and already has it.
+// sees whatever a resumed session already had queued. Pending filters are sent once connected.
 func (v *Client) SubscribeMultiple(filters map[string]byte, callback mqtt.MessageHandler) mqtt.Token {
-	for topic, qos := range filters {
-		v.addRoute(topic, qos, callback)
-	}
-
-	v.mu.Lock()
-	cm := v.cm
-	v.mu.Unlock()
-
-	if cm == nil {
-		return completed(nil)
-	}
-
-	subs := make([]paho.SubscribeOptions, 0, len(filters))
-	for topic, qos := range filters {
-		subs = append(subs, paho.SubscribeOptions{Topic: topic, QoS: qos})
-	}
-
-	return v.run(context.Background(), func(ctx context.Context, cm *autopaho.ConnectionManager) error {
-		resp, err := cm.Subscribe(ctx, &paho.Subscribe{Subscriptions: subs})
-		if err == nil {
-			err = firstFailure("subscribe", resp.Reasons)
-		}
-
-		if err != nil {
-			for topic := range filters {
-				v.removeRoute(topic)
-			}
-		}
-
-		return err
-	})
+	return v.subscribe(context.Background(), filters, callback)
 }
 
 // Unsubscribe removes the subscriptions for the topic filters.
 func (v *Client) Unsubscribe(topics ...string) mqtt.Token {
-	return v.run(context.Background(), func(ctx context.Context, cm *autopaho.ConnectionManager) error {
-		resp, err := cm.Unsubscribe(ctx, &paho.Unsubscribe{Topics: topics})
-		if err != nil {
-			return err
-		}
-
-		for _, topic := range topics {
-			v.removeRoute(topic)
-		}
-
-		return firstFailure("unsubscribe", resp.Reasons)
-	})
+	return v.unsubscribe(context.Background(), topics)
 }
 
 // AddRoute adds a handler for messages on a topic filter without subscribing.
 func (v *Client) AddRoute(topic string, callback mqtt.MessageHandler) {
+	v.subOps <- struct{}{}
+	defer v.unlockSubscriptions()
+
 	v.mu.Lock()
 	v.subs[topic] = subscription{cb: callback, noSub: true}
 	v.mu.Unlock()
 }
 
-func (v *Client) addRoute(topic string, qos byte, callback mqtt.MessageHandler) {
-	v.mu.Lock()
-	v.subs[topic] = subscription{qos: qos, cb: callback}
-	v.mu.Unlock()
-}
-
-func (v *Client) removeRoute(topic string) {
-	v.mu.Lock()
-	delete(v.subs, topic)
-	v.mu.Unlock()
-}
-
-// route delivers a received message to the handlers whose filter matches it. paho's own router runs
-// handlers while holding a read lock it also needs to register one, so a handler that subscribes
-// there deadlocks. The handlers are copied out first so none of them runs under v.mu.
+// route delivers a received message to the handlers whose filter matches it.
+// Copy the handlers first so they can change subscriptions without holding v.mu.
 func (v *Client) route(pr paho.PublishReceived) (bool, error) {
 	v.mu.Lock()
-	handlers := make([]mqtt.MessageHandler, 0, len(v.subs))
+
+	var handlers []mqtt.MessageHandler
 
 	for filter, s := range v.subs {
 		if topicMatches(filter, pr.Packet.Topic) {
@@ -502,28 +453,32 @@ func (v *Client) route(pr paho.PublishReceived) (bool, error) {
 
 // topicMatches reports whether an MQTT topic filter matches a topic name.
 func topicMatches(filter, topic string) bool {
-	if filter == topic {
-		return true
+	if share, ok := strings.CutPrefix(filter, "$share/"); ok {
+		_, filter, _ = strings.Cut(share, "/")
 	}
 
-	f := strings.Split(filter, "/")
-	if len(f) > 2 && f[0] == "$share" {
-		f = f[2:] // a shared subscription is delivered under the topic behind the group
+	if strings.HasPrefix(topic, "$") && !strings.HasPrefix(filter, "$") {
+		return false // A leading wildcard does not match MQTT system topics.
 	}
 
-	t := strings.Split(topic, "/")
+	for {
+		part, rest, more := strings.Cut(filter, "/")
+		level, tail, hasTail := strings.Cut(topic, "/")
 
-	for i, part := range f {
 		if part == "#" {
-			return i == len(f)-1
+			return !more
 		}
 
-		if i >= len(t) || (part != "+" && part != t[i]) {
+		if part != "+" && part != level {
 			return false
 		}
-	}
 
-	return len(f) == len(t)
+		if !more || !hasTail {
+			return more == hasTail || (more && rest == "#")
+		}
+
+		filter, topic = rest, tail
+	}
 }
 
 // run calls f and returns an already completed token. The v5 library blocks until the broker
@@ -627,6 +582,15 @@ func (t *token) WaitTimeout(d time.Duration) bool {
 }
 
 func (t *token) Done() <-chan struct{} { return t.done }
+
+func (t *token) finished() bool {
+	select {
+	case <-t.done:
+		return true
+	default:
+		return false
+	}
+}
 
 func (t *token) Error() error {
 	select {

@@ -10,11 +10,14 @@ import (
 
 // Subscribe allows to subscribe to messages from an MQTT broker.
 //
-// On MQTT v5, Subscribe may be called before Start: the handler is registered immediately
-// so it sees whatever a resumed session (WithCleanStart(false)) already had queued, instead
-// of losing those messages before a handler exists to receive them.
+// With an address-based MQTT v5 client, Subscribe may be called before Start.
+// The handler is registered immediately to receive queued messages on session resume.
+// Pending filters are sent to the broker after it connects.
 func (c *Client) Subscribe(ctx context.Context, topic string, callback MessageHandler, opts ...Option) error {
-	if err := c.subscriber.Subscribe(ctx, topic, callback, opts...); err != nil {
+	ctx, results := c.captureSubscriptionResults(ctx)
+
+	err := c.subscriber.Subscribe(ctx, topic, callback, opts...)
+	if err != nil && results.outcome(topic)&subscriptionApplied == 0 {
 		return err
 	}
 
@@ -26,7 +29,7 @@ func (c *Client) Subscribe(ctx context.Context, topic string, callback MessageHa
 	}
 	c.subMu.Unlock()
 
-	return nil
+	return err
 }
 
 // SubscribeMultiple allows to subscribe to messages on multiple topics from an MQTT broker.
@@ -36,23 +39,30 @@ func (c *Client) SubscribeMultiple(
 	topicsWithQos map[string]QOSLevel,
 	callback MessageHandler,
 ) error {
-	if err := c.subscriber.SubscribeMultiple(ctx, topicsWithQos, callback); err != nil {
+	ctx, results := c.captureSubscriptionResults(ctx)
+
+	err := c.subscriber.SubscribeMultiple(ctx, topicsWithQos, callback)
+	if err != nil && results == nil {
 		return err
 	}
 
 	c.subMu.Lock()
 
-	for topic := range topicsWithQos {
+	for topic, qos := range topicsWithQos {
+		if err != nil && results.outcome(topic)&subscriptionApplied == 0 {
+			continue
+		}
+
 		c.subscriptions[topic] = &subscriptionMeta{
 			topic:    topic,
-			options:  []Option{topicsWithQos[topic]},
+			options:  []Option{qos},
 			callback: callback,
 		}
 	}
 
 	c.subMu.Unlock()
 
-	return nil
+	return err
 }
 
 // UseSubscriberMiddleware appends a SubscriberMiddlewareFunc to the chain.
@@ -87,7 +97,10 @@ func subscriberFuncs(c *Client) Subscriber {
 			}
 
 			return c.execute(ctx, func(cc mqtt.Client) error {
-				return c.handleToken(ctx, cc.Subscribe(topic, o.qos, callbackWrapper(c, callback)), ErrSubscribeTimeout)
+				err := c.handleToken(ctx, cc.Subscribe(topic, o.qos, callbackWrapper(c, callback)), ErrSubscribeTimeout)
+				recordSubscriptionResult(ctx, topic, err)
+
+				return err
 			}, eo)
 		},
 		func(ctx context.Context, topicsWithQos map[string]QOSLevel, callback MessageHandler) error {
@@ -98,10 +111,7 @@ func subscriberFuncs(c *Client) Subscriber {
 			if len(sharedSubs) > 0 {
 				execs = append(execs, func(ctx context.Context) error {
 					return c.execute(ctx, func(cc mqtt.Client) error {
-						return c.handleToken(ctx, cc.SubscribeMultiple(
-							sharedSubs,
-							callbackWrapper(c, callback),
-						), ErrSubscribeMultipleTimeout)
+						return c.subscribeMultipleOn(ctx, cc, sharedSubs, callback)
 					}, execAll)
 				})
 			}
@@ -109,10 +119,7 @@ func subscriberFuncs(c *Client) Subscriber {
 			if len(normalSubs) > 0 {
 				execs = append(execs, func(ctx context.Context) error {
 					return c.execute(ctx, func(cc mqtt.Client) error {
-						return c.handleToken(ctx, cc.SubscribeMultiple(
-							normalSubs,
-							callbackWrapper(c, callback),
-						), ErrSubscribeMultipleTimeout)
+						return c.subscribeMultipleOn(ctx, cc, normalSubs, callback)
 					}, execOneRandom)
 				})
 			}
@@ -122,6 +129,17 @@ func subscriberFuncs(c *Client) Subscriber {
 			), accumulateErrors)
 		},
 	)
+}
+
+func (c *Client) subscribeMultipleOn(
+	ctx context.Context, cc mqtt.Client, filters map[string]byte, callback MessageHandler,
+) error {
+	err := c.handleToken(ctx, cc.SubscribeMultiple(filters, callbackWrapper(c, callback)), ErrSubscribeMultipleTimeout)
+	for topic := range filters {
+		recordSubscriptionResult(ctx, topic, err)
+	}
+
+	return err
 }
 
 func callbackWrapper(c *Client, callback MessageHandler) mqtt.MessageHandler {

@@ -123,10 +123,18 @@ func TestV5_ConnectFailureWithoutRetry(t *testing.T) {
 	opts := mqtt.NewClientOptions().SetConnectRetry(false).SetConnectTimeout(time.Second)
 	opts.Servers = []*url.URL{{Scheme: "tcp", Host: "127.0.0.1:1"}}
 
-	tk := New(opts, Options{}).Connect()
+	client := New(opts, Options{})
+	tk := client.Connect()
 
 	require.True(t, tk.WaitTimeout(5*time.Second))
 	assert.Error(t, tk.Error())
+	recv(t, client.cm.Done(), "failed connection manager shutdown")
+
+	retry := client.Connect()
+	require.NotSame(t, tk, retry)
+	require.True(t, retry.WaitTimeout(5*time.Second))
+	assert.Error(t, retry.Error())
+	recv(t, client.cm.Done(), "second connection manager shutdown")
 }
 
 func TestV5_SessionExpiryAndCleanStart(t *testing.T) {
@@ -144,6 +152,10 @@ func TestV5_SessionExpiryAndCleanStart(t *testing.T) {
 	cfg = New(mqtt.NewClientOptions(), Options{SessionExpiryInterval: 200 * 365 * 24 * time.Hour}).
 		config(newToken(), func() {})
 	assert.EqualValues(t, uint32(math.MaxUint32), cfg.SessionExpiryInterval)
+
+	cfg = New(mqtt.NewClientOptions(), Options{SessionExpiryInterval: -time.Second}).
+		config(newToken(), func() {})
+	assert.Zero(t, cfg.SessionExpiryInterval)
 }
 
 func TestReconnectBackoff_InitialConnect(t *testing.T) {
@@ -207,11 +219,12 @@ func TestV5_OnConnectError(t *testing.T) {
 		v.up.Store(true)
 
 		tok, cancelled := newToken(), false
+		v.connectToken = tok
 		cancel := func() { cancelled = true }
 		cfg := v.config(tok, cancel)
 
-		v.connectionLost(errors.New("lost"), cancel) // fires OnReconnecting once, like v3's first retry
-		cfg.OnConnectError(errors.New("refused"))    // then once per failed attempt
+		v.connectionLost(tok, errors.New("lost"), cancel) // fires OnReconnecting once, like v3's first retry
+		cfg.OnConnectError(errors.New("refused"))         // then once per failed attempt
 		cfg.OnConnectError(errors.New("refused"))
 
 		for i := 0; i < 3; i++ {
@@ -328,13 +341,18 @@ func TestV5_ReconnectResubscribesAndFiresHooks(t *testing.T) {
 	}
 }
 
-func recv[T any](t *testing.T, ch <-chan T, what string) {
+func recv[T any](t *testing.T, ch <-chan T, what string) T {
 	t.Helper()
 
 	select {
-	case <-ch:
+	case result := <-ch:
+		return result
 	case <-time.After(10 * time.Second):
 		t.Fatalf("timed out waiting for %s", what)
+
+		var zero T
+
+		return zero
 	}
 }
 
@@ -370,19 +388,25 @@ func TestTopicMatches(t *testing.T) {
 		{"a/+/c", "a/b/c", true},
 		{"a/#", "a/b/c", true},
 		{"a/#", "a", true},
+		{"a/+", "a/", true},
+		{"a/+", "a", false},
 		{"#", "a/b", true},
+		{"#", "$SYS/broker", false},
+		{"+/broker", "$SYS/broker", false},
+		{"$SYS/#", "$SYS/broker", true},
 		{"a/b", "a/b/c", false},
 		{"a/b/c", "a/b", false},
 		{"$share/group/a/b", "a/b", true},
 		{"$share/group/a/#", "a/b/c", true},
 		{"$share/group/a/b", "a/c", false},
+		{"$share/group/#", "$SYS/broker", false},
+		{"$share/group/$SYS/#", "$SYS/broker", true},
 	} {
 		assert.Equal(t, tc.want, topicMatches(tc.filter, tc.topic), "%q vs %q", tc.filter, tc.topic)
 	}
 }
 
 func TestV5_HandlerCanSubscribe(t *testing.T) {
-	// paho's own router runs handlers under a read lock it also needs to register one
 	v := New(mqtt.NewClientOptions(), Options{})
 
 	done := make(chan struct{})
@@ -418,8 +442,9 @@ func TestV5_UnmatchedMessageIsLogged(t *testing.T) {
 
 func TestV5_ResumedSessionDeliversQueuedMessage(t *testing.T) {
 	broker := brokerOrSkip(t)
-	clientID := t.Name()
+	clientID := fmt.Sprintf("%s-%d", t.Name(), time.Now().UnixNano())
 	topic := "v5/resume/" + clientID
+	newTopic := topic + "/new"
 	sessionOpts := Options{CleanStart: false, SessionExpiryInterval: 2 * time.Minute}
 
 	newOpts := func() *mqtt.ClientOptions {
@@ -429,38 +454,35 @@ func TestV5_ResumedSessionDeliversQueuedMessage(t *testing.T) {
 		return o
 	}
 
-	// Client A subscribes, then disconnects without unsubscribing: the broker keeps the
-	// session and the subscription (SessionExpiryInterval > 0).
+	pub := New(newOpts().SetClientID(clientID+"-pub"), Options{CleanStart: true})
+	wait(t, pub.Connect())
+	t.Cleanup(func() { pub.Disconnect(100) })
+	wait(t, pub.Publish(topic, 1, true, "retained"))
+	t.Cleanup(func() { wait(t, pub.Publish(topic, 1, true, nil)) })
+
+	// Client A subscribes, then disconnects without unsubscribing.
 	a := New(newOpts(), sessionOpts)
+	t.Cleanup(func() { a.Disconnect(100) })
 	wait(t, a.Connect())
-	wait(t, a.Subscribe(topic, 1, func(mqtt.Client, mqtt.Message) {}))
+	retained := make(chan mqtt.Message, 1)
+	wait(t, a.Subscribe(topic, 1, func(_ mqtt.Client, m mqtt.Message) { retained <- m }))
+	recv(t, retained, "the initial retained message")
 	a.Disconnect(100)
 
-	// A separate connection publishes while client A is offline, so the broker queues it
-	// for the persisted session.
-	pubOpts := mqtt.NewClientOptions().SetClientID(clientID + "-pub")
-	pubOpts.Servers = []*url.URL{broker}
-
-	pub := New(pubOpts, Options{CleanStart: true})
-	wait(t, pub.Connect())
 	wait(t, pub.Publish(topic, 1, false, "queued-while-offline"))
-	pub.Disconnect(100)
 
-	// Client B is a new instance with the same ClientID. It registers the route before
-	// Connect, so it is already in place when the broker flushes the queued message right
-	// after CONNACK reports SessionPresent.
-	b := New(newOpts(), sessionOpts)
+	connected := make(chan struct{}, 1)
+	b := New(newOpts().SetOnConnectHandler(func(mqtt.Client) { connected <- struct{}{} }), sessionOpts)
 	t.Cleanup(func() { b.Disconnect(100) })
 
-	got := make(chan mqtt.Message, 1)
-	wait(t, b.Subscribe(topic, 1, func(_ mqtt.Client, m mqtt.Message) { got <- m }))
+	got := make(chan mqtt.Message, 3)
+	wait(t, b.SubscribeMultiple(map[string]byte{topic: 1, newTopic: 1},
+		func(_ mqtt.Client, m mqtt.Message) { got <- m }))
 
 	wait(t, b.Connect())
+	recv(t, connected, "session restore")
 
-	select {
-	case m := <-got:
-		assert.Equal(t, []byte("queued-while-offline"), m.Payload())
-	case <-time.After(5 * time.Second):
-		t.Fatal("the resumed session's queued message was not delivered")
-	}
+	assert.Equal(t, []byte("queued-while-offline"), recv(t, got, "queued delivery").Payload())
+	wait(t, pub.Publish(newTopic, 1, false, "new-filter"))
+	assert.Equal(t, []byte("new-filter"), recv(t, got, "delivery for the new filter").Payload())
 }

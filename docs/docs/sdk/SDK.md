@@ -159,7 +159,7 @@ var (
 var ErrClientNotInitialized = errors.New("courier: client not initialized")
 ```
 
-<a name="ResumeSubscriptions"></a>ResumeSubscriptions allows resuming of stored \(un\)subscribe messages when connecting but not reconnecting if CleanSession is false. Otherwise, these messages are discarded. Ignored for MQTTv5, which resubscribes whenever the broker reports no existing session.
+<a name="ResumeSubscriptions"></a>ResumeSubscriptions allows resuming of stored \(un\)subscribe messages when connecting but not reconnecting if CleanSession is false. Otherwise, these messages are discarded. Ignored for MQTTv5, which restores filters the broker did not confirm in the current session.
 
 ```go
 var ResumeSubscriptions = resumeSubscriptions{}
@@ -402,10 +402,10 @@ func (c *Client) Subscribe(ctx context.Context, topic string, callback MessageHa
 
 Subscribe allows to subscribe to messages from an MQTT broker.
 
-On MQTT v5, Subscribe may be called before Start: the handler is registered immediately so it sees whatever a resumed session \(WithCleanStart\(false\)\) already had queued, instead of losing those messages before a handler exists to receive them.
+With an address\-based MQTT v5 client, Subscribe may be called before Start. The handler is registered immediately to receive queued messages on session resume. Pending filters are sent to the broker after it connects.
 
 <a name="Client.SubscribeMultiple"></a>
-### func \(\*Client\) [SubscribeMultiple](https://github.com/gojek/courier-go/blob/main/client_subscribe.go#L34-L38)
+### func \(\*Client\) [SubscribeMultiple](https://github.com/gojek/courier-go/blob/main/client_subscribe.go#L37-L41)
 
 ```go
 func (c *Client) SubscribeMultiple(ctx context.Context, topicsWithQos map[string]QOSLevel, callback MessageHandler) error
@@ -414,7 +414,7 @@ func (c *Client) SubscribeMultiple(ctx context.Context, topicsWithQos map[string
 SubscribeMultiple allows to subscribe to messages on multiple topics from an MQTT broker. See Subscribe for calling it on MQTT v5 before Start.
 
 <a name="Client.Unsubscribe"></a>
-### func \(\*Client\) [Unsubscribe](https://github.com/gojek/courier-go/blob/main/client_unsubscribe.go#L10)
+### func \(\*Client\) [Unsubscribe](https://github.com/gojek/courier-go/blob/main/client_unsubscribe.go#L11)
 
 ```go
 func (c *Client) Unsubscribe(ctx context.Context, topics ...string) error
@@ -441,7 +441,7 @@ func (c *Client) UseStopMiddleware(mwf StopMiddlewareFunc)
 UseStopMiddleware allows setting a Stopper middleware to intercept Stop calls.
 
 <a name="Client.UseSubscriberMiddleware"></a>
-### func \(\*Client\) [UseSubscriberMiddleware](https://github.com/gojek/courier-go/blob/main/client_subscribe.go#L61)
+### func \(\*Client\) [UseSubscriberMiddleware](https://github.com/gojek/courier-go/blob/main/client_subscribe.go#L71)
 
 ```go
 func (c *Client) UseSubscriberMiddleware(mwf ...SubscriberMiddlewareFunc)
@@ -450,7 +450,7 @@ func (c *Client) UseSubscriberMiddleware(mwf ...SubscriberMiddlewareFunc)
 UseSubscriberMiddleware appends a SubscriberMiddlewareFunc to the chain. Middleware can be used to intercept or otherwise modify, process or skip subscriptions. They are executed in the order that they are applied to the Client.
 
 <a name="Client.UseUnsubscriberMiddleware"></a>
-### func \(\*Client\) [UseUnsubscriberMiddleware](https://github.com/gojek/courier-go/blob/main/client_unsubscribe.go#L27)
+### func \(\*Client\) [UseUnsubscriberMiddleware](https://github.com/gojek/courier-go/blob/main/client_unsubscribe.go#L34)
 
 ```go
 func (c *Client) UseUnsubscriberMiddleware(mwf ...UnsubscriberMiddlewareFunc)
@@ -567,7 +567,7 @@ WithCleanSession will set the "clean session" flag in the connect message when t
 func WithCleanStart(cleanStart bool) ClientOption
 ```
 
-WithCleanStart sets the MQTT v5 "clean start" flag \(default true\), existing session state for the client is discarded on the first connection \(reconnects always resume\). It is ignored for MQTTv311, see WithCleanSession.
+WithCleanStart sets the MQTT v5 "clean start" flag \(default true\), existing session state for the client is discarded on the first connection \(automatic reconnects try to resume\). It is ignored for MQTTv311, see WithCleanSession.
 
 <a name="WithClientID"></a>
 ### func [WithClientID](https://github.com/gojek/courier-go/blob/main/client_options.go#L23)
@@ -756,7 +756,7 @@ WithResolver sets the specified Resolver.
 func WithSessionExpiryInterval(d time.Duration) ClientOption
 ```
 
-WithSessionExpiryInterval sets how long the broker keeps the MQTT v5 session after the client disconnects, with the default of 0 the session ends on disconnect. It is truncated to whole seconds and ignored for MQTTv311.
+WithSessionExpiryInterval sets how long the broker keeps the MQTT v5 session after the client disconnects, With zero or negative values, the session ends on disconnect. It is truncated to whole seconds and ignored for MQTTv311. The default is zero.
 
 <a name="WithTCPAddress"></a>
 ### func [WithTCPAddress](https://github.com/gojek/courier-go/blob/main/client_options.go#L139)

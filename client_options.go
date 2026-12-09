@@ -35,7 +35,7 @@ func WithMQTTVersion(version MQTTVersion) ClientOption {
 }
 
 // WithCleanStart sets the MQTT v5 "clean start" flag (default true), existing session state for the client is discarded
-// on the first connection (reconnects always resume). It is ignored for MQTTv311, see WithCleanSession.
+// on the first connection (automatic reconnects try to resume). It is ignored for MQTTv311, see WithCleanSession.
 func WithCleanStart(cleanStart bool) ClientOption {
 	return optionFunc(func(o *clientOptions) {
 		o.cleanStart = cleanStart
@@ -43,8 +43,8 @@ func WithCleanStart(cleanStart bool) ClientOption {
 }
 
 // WithSessionExpiryInterval sets how long the broker keeps the MQTT v5 session after the client disconnects,
-// with the default of 0 the session ends on disconnect. It is truncated to whole seconds
-// and ignored for MQTTv311.
+// With zero or negative values, the session ends on disconnect. It is truncated to whole seconds
+// and ignored for MQTTv311. The default is zero.
 func WithSessionExpiryInterval(d time.Duration) ClientOption {
 	return optionFunc(func(o *clientOptions) {
 		o.sessionExpiryInterval = d
@@ -279,7 +279,7 @@ var UseMultiConnectionMode = multiConnMode{}
 
 // ResumeSubscriptions allows resuming of stored (un)subscribe messages when connecting
 // but not reconnecting if CleanSession is false. Otherwise, these messages are discarded.
-// Ignored for MQTTv5, which resubscribes whenever the broker reports no existing session.
+// Ignored for MQTTv5, which restores filters the broker did not confirm in the current session.
 var ResumeSubscriptions = resumeSubscriptions{}
 
 type multiConnMode struct{}

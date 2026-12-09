@@ -3,22 +3,29 @@ package courier
 import (
 	"context"
 
+	"github.com/gojek/courier-go/internal/mqttv5"
 	mqtt "github.com/gojek/paho.mqtt.golang"
 )
 
 // Unsubscribe removes any subscription to messages from an MQTT broker
 func (c *Client) Unsubscribe(ctx context.Context, topics ...string) error {
-	if err := c.unsubscriber.Unsubscribe(ctx, topics...); err != nil {
+	ctx, results := c.captureSubscriptionResults(ctx)
+
+	err := c.unsubscriber.Unsubscribe(ctx, topics...)
+	if err != nil && results == nil {
 		return err
 	}
 
 	c.subMu.Lock()
 	for _, topic := range topics {
-		delete(c.subscriptions, topic)
+		// In multi-connection mode, keep filters for which any connection failed.
+		if err == nil || results.outcome(topic) == subscriptionApplied {
+			delete(c.subscriptions, topic)
+		}
 	}
 	c.subMu.Unlock()
 
-	return nil
+	return err
 }
 
 // UseUnsubscriberMiddleware appends a UnsubscriberMiddlewareFunc to the chain.
@@ -39,7 +46,12 @@ func (c *Client) UseUnsubscriberMiddleware(mwf ...UnsubscriberMiddlewareFunc) {
 func unsubscriberHandler(c *Client) Unsubscriber {
 	return UnsubscriberFunc(func(ctx context.Context, topics ...string) error {
 		return c.execute(ctx, func(cc mqtt.Client) error {
-			return c.handleToken(ctx, cc.Unsubscribe(topics...), ErrUnsubscribeTimeout)
+			err := c.handleToken(ctx, cc.Unsubscribe(topics...), ErrUnsubscribeTimeout)
+			for _, topic := range topics {
+				recordSubscriptionResult(ctx, topic, err)
+			}
+
+			return err
 		}, removeSubsFromState(topics...))
 	})
 }
@@ -50,8 +62,10 @@ func removeSubsFromState(topics ...string) execOptWithState {
 		defer s.mu.Unlock()
 
 		err := f(s.client)
-		if err == nil {
-			s.subsCalled.Delete(topics...)
+		for _, topic := range topics {
+			if mqttv5.SubscriptionApplied(err, topic) {
+				s.subsCalled.Delete(topic)
+			}
 		}
 
 		return err

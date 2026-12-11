@@ -11,6 +11,7 @@ import (
 	"github.com/gojek/courier-go/internal/mqtt/transport"
 	"github.com/gojek/courier-go/internal/mqtt/v4"
 	"github.com/gojek/courier-go/internal/mqtt/v5"
+	mqtt "github.com/gojek/paho.mqtt.golang"
 )
 
 // brokerConnection pairs the driver with the Courier metadata for one physical connection.
@@ -71,6 +72,7 @@ func (c *Client) newMQTTClient(o *clientOptions, idSuffix string) *brokerConnect
 			MaxReconnectInterval:  o.maxReconnectInterval,
 			CleanStart:            o.cleanStart,
 			SessionExpiryInterval: o.sessionExpiryInterval,
+			LogLevel:              v5LogLevel(o.pahoLogLevel),
 			OnConnect:             c.onConnect,
 			OnConnectionLost:      func(err error) { c.onConnectionLost(cc, err) },
 			OnReconnecting:        func() { c.onReconnecting(cc.info.ClientID) },
@@ -106,6 +108,19 @@ func (c *Client) newMQTTClient(o *clientOptions, idSuffix string) *brokerConnect
 	}
 
 	return cc
+}
+
+func v5LogLevel(level mqtt.LogLevel) mqttv5.LogLevel {
+	switch level {
+	case mqtt.LogLevelDebug:
+		return mqttv5.LogLevelDebug
+	case mqtt.LogLevelWarn:
+		return mqttv5.LogLevelWarn
+	case mqtt.LogLevelError:
+		return mqttv5.LogLevelError
+	default:
+		return mqttv5.LogLevelDefault
+	}
 }
 
 func brokerAddresses(server *url.URL) []TCPAddress {

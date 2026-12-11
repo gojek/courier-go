@@ -10,6 +10,8 @@ import (
 func WithLogger(l Logger) ClientOption { return optionFunc(func(o *clientOptions) { o.logger = l }) }
 
 // WithPahoLogLevel sets the log level for the underlying Paho MQTT client.
+// Both protocols use JSON on stdout and are silent by default. MQTT v5 Paho
+// exposes only debug and error loggers, so LogLevelWarn and LogLevelError are equivalent there.
 func WithPahoLogLevel(level LogLevel) ClientOption {
 	return optionFunc(func(o *clientOptions) {
 		o.pahoLogLevel = level.toPahoLogLevel()

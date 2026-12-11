@@ -127,6 +127,10 @@ func (c *Client) config(m *connectionManager) autopaho.ClientConfig {
 	secs := o.SessionExpiryInterval / time.Second
 
 	cfg := autopaho.ClientConfig{
+		Debug:                         c.debug,
+		Errors:                        c.errs,
+		PahoDebug:                     c.debug,
+		PahoErrors:                    c.errs,
 		TlsCfg:                        o.TLSConfig,
 		KeepAlive:                     uint16(o.KeepAlive / time.Second),
 		CleanStartOnInitialConnection: o.CleanStart,

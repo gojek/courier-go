@@ -3,8 +3,7 @@ package courier
 import (
 	"context"
 
-	"github.com/gojek/courier-go/internal/mqttv5"
-	mqtt "github.com/gojek/paho.mqtt.golang"
+	"github.com/gojek/courier-go/internal/mqtt/transport"
 )
 
 // Unsubscribe removes any subscription to messages from an MQTT broker
@@ -45,25 +44,25 @@ func (c *Client) UseUnsubscriberMiddleware(mwf ...UnsubscriberMiddlewareFunc) {
 
 func unsubscriberHandler(c *Client) Unsubscriber {
 	return UnsubscriberFunc(func(ctx context.Context, topics ...string) error {
-		return c.execute(ctx, func(cc mqtt.Client) error {
-			err := c.handleToken(ctx, cc.Unsubscribe(topics...), ErrUnsubscribeTimeout)
+		return c.execute(ctx, func(cc *brokerConnection) error {
+			err := cc.Unsubscribe(ctx, topics...)
 			for _, topic := range topics {
 				recordSubscriptionResult(ctx, topic, err)
 			}
 
-			return err
+			return operationError(ctx, err, ErrUnsubscribeTimeout)
 		}, removeSubsFromState(topics...))
 	})
 }
 
 func removeSubsFromState(topics ...string) execOptWithState {
-	return func(f func(mqtt.Client) error, s *internalState) error {
+	return func(f func(*brokerConnection) error, s *internalState) error {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 
 		err := f(s.client)
 		for _, topic := range topics {
-			if mqttv5.SubscriptionApplied(err, topic) {
+			if transport.SubscriptionApplied(err, topic) {
 				s.subsCalled.Delete(topic)
 			}
 		}

@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
+	"github.com/gojek/courier-go/internal/mqtt/v4"
 	mqtt "github.com/gojek/paho.mqtt.golang"
 )
 
@@ -69,9 +70,10 @@ func TestClient_newClient_singleConnMode(t *testing.T) {
 				m := &mockClient{}
 				tkn1 := &mockToken{}
 				tkn1.On("WaitTimeout", o.ConnectTimeout).Return(false)
+				m.On("Disconnect", uint(0)).Return().Once()
 
 				m.On("Connect").Return(tkn1).Run(func(args mock.Arguments) {
-					newClientFunc.Store(func(o *mqtt.ClientOptions) mqtt.Client {
+					mqttv4.NewClientFunc.Store(func(o *mqtt.ClientOptions) mqtt.Client {
 						if o.Servers[0].String() != "tcp://localhost:8888" {
 							panic(o.Servers[0].String())
 						}
@@ -111,9 +113,10 @@ func TestClient_newClient_singleConnMode(t *testing.T) {
 				tkn1 := &mockToken{}
 				tkn1.On("WaitTimeout", o.ConnectTimeout).Return(true)
 				tkn1.On("Error").Return(errors.New("some error"))
+				m.On("Disconnect", uint(0)).Return().Once()
 
 				m.On("Connect").Return(tkn1).Run(func(args mock.Arguments) {
-					newClientFunc.Store(func(o *mqtt.ClientOptions) mqtt.Client {
+					mqttv4.NewClientFunc.Store(func(o *mqtt.ClientOptions) mqtt.Client {
 						if o.Servers[0].String() != "tcp://localhost:8888" {
 							panic(o.Servers[0].String())
 						}
@@ -141,14 +144,14 @@ func TestClient_newClient_singleConnMode(t *testing.T) {
 			}
 
 			c := &Client{options: opts}
-			newClientFunc.Store(tt.newClientFunc)
-			got := c.newClient(tt.addrs, 0)
+			mqttv4.NewClientFunc.Store(tt.newClientFunc)
+			got := c.newClient(tt.addrs)
 
-			got.(*mockClient).AssertExpectations(t)
+			got.Connection.(*mqttv4.Client).Paho().(*mockClient).AssertExpectations(t)
 		})
 	}
 
-	newClientFunc.Store(mqtt.NewClient)
+	mqttv4.NewClientFunc.Store(mqtt.NewClient)
 }
 
 func TestClient_multiClientConnectionAttempts(t *testing.T) {
@@ -226,12 +229,12 @@ func TestClient_multiClientConnectionAttempts(t *testing.T) {
 			opts.multiConnectionMode = true
 			c := &Client{options: opts}
 
-			newClientFunc.Store(func(o *mqtt.ClientOptions) mqtt.Client { return tt.newClientFunc(t, o) })
+			mqttv4.NewClientFunc.Store(func(o *mqtt.ClientOptions) mqtt.Client { return tt.newClientFunc(t, o) })
 
 			got := c.multipleClients(tt.addrs)
 
 			for _, mc := range got {
-				mc.(*mockClient).AssertExpectations(t)
+				mc.Connection.(*mqttv4.Client).Paho().(*mockClient).AssertExpectations(t)
 			}
 		})
 	}
@@ -288,7 +291,7 @@ func TestClient_watchAddressUpdates(t *testing.T) {
 
 				c := &Client{
 					options:    defaultClientOptions(),
-					mqttClient: oldClient,
+					mqttClient: &brokerConnection{Connection: mqttv4.WrapPaho(oldClient, time.Second, time.Second)},
 				}
 				uc := make(chan []TCPAddress)
 				dc := make(chan struct{})
@@ -301,7 +304,7 @@ func TestClient_watchAddressUpdates(t *testing.T) {
 				wg.Add(1)
 				go tt.sender(uc, dc, wg)
 
-				newClientFunc.Store(func(o *mqtt.ClientOptions) mqtt.Client {
+				mqttv4.NewClientFunc.Store(func(o *mqtt.ClientOptions) mqtt.Client {
 					nc := newMockClient(t)
 					tkn1 := newMockToken(t)
 					tkn1.On("WaitTimeout", o.ConnectTimeout).Return(true)
@@ -310,7 +313,7 @@ func TestClient_watchAddressUpdates(t *testing.T) {
 
 					return nc
 				})
-				defer newClientFunc.Store(mqtt.NewClient)
+				defer mqttv4.NewClientFunc.Store(mqtt.NewClient)
 
 				go c.watchAddressUpdates(r)
 
@@ -391,7 +394,7 @@ func TestClient_watchAddressUpdates(t *testing.T) {
 				wg.Add(1)
 				go tt.sender(uc, wg)
 
-				newClientFunc.Store(func(o *mqtt.ClientOptions) mqtt.Client {
+				mqttv4.NewClientFunc.Store(func(o *mqtt.ClientOptions) mqtt.Client {
 					m := newMockClient(t)
 
 					tkn := newMockToken(t)
@@ -403,7 +406,7 @@ func TestClient_watchAddressUpdates(t *testing.T) {
 
 					return m
 				})
-				defer newClientFunc.Store(mqtt.NewClient)
+				defer mqttv4.NewClientFunc.Store(mqtt.NewClient)
 
 				go c.watchAddressUpdates(r)
 
@@ -494,7 +497,7 @@ func TestClient_AddressUpdates(t *testing.T) {
 		c, err := NewClient(WithResolver(r))
 		assert.NoError(t, err)
 
-		newClientFunc.Store(func(o *mqtt.ClientOptions) mqtt.Client {
+		mqttv4.NewClientFunc.Store(func(o *mqtt.ClientOptions) mqtt.Client {
 			m, tkn := newMockClientTokenWithDisconnect(t, o)
 			stk := newMockToken(t)
 
@@ -509,13 +512,13 @@ func TestClient_AddressUpdates(t *testing.T) {
 
 			return m
 		})
-		defer newClientFunc.Store(mqtt.NewClient)
+		defer mqttv4.NewClientFunc.Store(mqtt.NewClient)
 
 		assert.NoError(t, c.Start())
 
 		assert.NoError(t, c.Subscribe(context.Background(), "topic1", subscribeFunc, QOSOne))
 
-		prevAddr := fmt.Sprintf("%p", c.mqttClient.(*mockClient))
+		prev := c.mqttClient
 
 		go func() { ch <- []TCPAddress{testBrokerAddress, testBrokerAddress2} }()
 
@@ -523,7 +526,7 @@ func TestClient_AddressUpdates(t *testing.T) {
 			c.clientMu.RLock()
 			defer c.clientMu.RUnlock()
 
-			return prevAddr != fmt.Sprintf("%p", c.mqttClient.(*mockClient))
+			return prev != c.mqttClient
 		}, time.Second, 100*time.Millisecond)
 
 		mcks := aggregateMocks(mckCh)
@@ -551,7 +554,7 @@ func TestClient_AddressUpdates(t *testing.T) {
 		c, err := NewClient(WithResolver(r), UseMultiConnectionMode, ConnectRetryInterval(2*time.Second))
 		assert.NoError(t, err)
 
-		newClientFunc.Store(func(o *mqtt.ClientOptions) mqtt.Client {
+		mqttv4.NewClientFunc.Store(func(o *mqtt.ClientOptions) mqtt.Client {
 			m, tkn := newMockClientTokenWithDisconnect(t, o)
 			stk := newMockToken(t)
 
@@ -572,7 +575,7 @@ func TestClient_AddressUpdates(t *testing.T) {
 
 			return m
 		})
-		defer newClientFunc.Store(mqtt.NewClient)
+		defer mqttv4.NewClientFunc.Store(mqtt.NewClient)
 
 		assert.NoError(t, c.Start())
 
@@ -584,7 +587,7 @@ func TestClient_AddressUpdates(t *testing.T) {
 
 		// when: the resolver updates the addresses
 
-		newClientFunc.Store(func(o *mqtt.ClientOptions) mqtt.Client {
+		mqttv4.NewClientFunc.Store(func(o *mqtt.ClientOptions) mqtt.Client {
 			m, tkn := newMockClientTokenWithDisconnect(t, o)
 			stk := newMockToken(t)
 
@@ -659,7 +662,7 @@ func TestClient_AddressUpdates(t *testing.T) {
 		subCallCh := make(chan string, 4)
 		topicSubscribed := make([]string, 0, 4)
 
-		newClientFunc.Store(func(o *mqtt.ClientOptions) mqtt.Client {
+		mqttv4.NewClientFunc.Store(func(o *mqtt.ClientOptions) mqtt.Client {
 			m, tkn := newMockClientTokenWithDisconnect(t, o)
 			stk := newMockToken(t)
 
@@ -684,7 +687,7 @@ func TestClient_AddressUpdates(t *testing.T) {
 
 			return m
 		})
-		defer newClientFunc.Store(mqtt.NewClient)
+		defer mqttv4.NewClientFunc.Store(mqtt.NewClient)
 
 		assert.NoError(t, c.Start())
 
@@ -693,7 +696,7 @@ func TestClient_AddressUpdates(t *testing.T) {
 
 		// when: the resolver updates the addresses
 
-		newClientFunc.Store(func(o *mqtt.ClientOptions) mqtt.Client {
+		mqttv4.NewClientFunc.Store(func(o *mqtt.ClientOptions) mqtt.Client {
 			m, tkn := newMockClientTokenWithDisconnect(t, o)
 			stk := newMockToken(t)
 
@@ -820,7 +823,7 @@ func Test_accumulateErrors(t *testing.T) {
 func Test_clientIDMapper(t *testing.T) {
 	tests := []struct {
 		name string
-		cc   mqtt.Client
+		cc   *brokerConnection
 		want string
 	}{
 		{
@@ -828,15 +831,8 @@ func Test_clientIDMapper(t *testing.T) {
 			want: "<nil-client>",
 		},
 		{
-			name: "nil_options",
-			cc:   &mockClient{},
-			want: "<nil-options>",
-		},
-		{
-			name: "non_nil_options",
-			cc: mqtt.NewClient(&mqtt.ClientOptions{
-				ClientID: "client_id",
-			}),
+			name: "with_client_id",
+			cc:   &brokerConnection{info: MQTTClientInfo{ClientID: "client_id"}},
 			want: "client_id",
 		},
 	}

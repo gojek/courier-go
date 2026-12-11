@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 
-	mqtt "github.com/gojek/paho.mqtt.golang"
+	"github.com/gojek/courier-go/internal/mqtt/transport"
 	"github.com/gojekfarm/xtools/generic/slice"
 )
 
@@ -96,72 +96,70 @@ func subscriberFuncs(c *Client) Subscriber {
 				eo = subscribeOnlyOnce(topic)
 			}
 
-			return c.execute(ctx, func(cc mqtt.Client) error {
-				err := c.handleToken(ctx, cc.Subscribe(topic, o.qos, callbackWrapper(c, callback)), ErrSubscribeTimeout)
+			return c.execute(ctx, func(cc *brokerConnection) error {
+				err := cc.Subscribe(ctx, topic, o.qos, callbackWrapper(c, cc.info.ClientID, callback))
 				recordSubscriptionResult(ctx, topic, err)
 
-				return err
+				return operationError(ctx, err, ErrSubscribeTimeout)
 			}, eo)
 		},
 		func(ctx context.Context, topicsWithQos map[string]QOSLevel, callback MessageHandler) error {
 			sharedSubs, normalSubs := filterSubs(topicsWithQos, c.options.sharedSubscriptionPredicate)
 
-			execs := make([]func(context.Context) error, 0, 2)
+			execs := make([]func() error, 0, 2)
 
 			if len(sharedSubs) > 0 {
-				execs = append(execs, func(ctx context.Context) error {
-					return c.execute(ctx, func(cc mqtt.Client) error {
+				execs = append(execs, func() error {
+					return c.execute(ctx, func(cc *brokerConnection) error {
 						return c.subscribeMultipleOn(ctx, cc, sharedSubs, callback)
 					}, execAll)
 				})
 			}
 
 			if len(normalSubs) > 0 {
-				execs = append(execs, func(ctx context.Context) error {
-					return c.execute(ctx, func(cc mqtt.Client) error {
+				execs = append(execs, func() error {
+					return c.execute(ctx, func(cc *brokerConnection) error {
 						return c.subscribeMultipleOn(ctx, cc, normalSubs, callback)
 					}, execOneRandom)
 				})
 			}
 
-			return slice.Reduce(slice.MapConcurrentWithContext(ctx, execs,
-				func(ctx context.Context, f func(context.Context) error) error { return f(ctx) },
-			), accumulateErrors)
+			// Collect each driver's outcome, even on cancellation, before updating subscription state.
+			return slice.Reduce(slice.MapConcurrent(execs, func(f func() error) error { return f() }), accumulateErrors)
 		},
 	)
 }
 
 func (c *Client) subscribeMultipleOn(
-	ctx context.Context, cc mqtt.Client, filters map[string]byte, callback MessageHandler,
+	ctx context.Context, cc *brokerConnection, filters map[string]byte, callback MessageHandler,
 ) error {
-	err := c.handleToken(ctx, cc.SubscribeMultiple(filters, callbackWrapper(c, callback)), ErrSubscribeMultipleTimeout)
+	err := cc.SubscribeMultiple(ctx, filters, callbackWrapper(c, cc.info.ClientID, callback))
 	for topic := range filters {
 		recordSubscriptionResult(ctx, topic, err)
 	}
 
-	return err
+	return operationError(ctx, err, ErrSubscribeMultipleTimeout)
 }
 
-func callbackWrapper(c *Client, callback MessageHandler) mqtt.MessageHandler {
-	return func(cc mqtt.Client, m mqtt.Message) {
-		ctx := context.Background()
-		ctx = withClientID(ctx, clientIDMapper(cc))
+func callbackWrapper(c *Client, clientID string, callback MessageHandler) transport.MessageHandler {
+	return func(m transport.Delivery) {
+		ctx := withClientID(context.Background(), clientID)
 
 		msg := NewMessageWithDecoder(
-			c.options.newDecoder(ctx, bytes.NewReader(m.Payload())),
+			c.options.newDecoder(ctx, bytes.NewReader(m.Payload)),
 		)
-		msg.ID = int(m.MessageID())
-		msg.Topic = m.Topic()
-		msg.Duplicate = m.Duplicate()
-		msg.Retained = m.Retained()
-		msg.QoS = QOSLevel(m.Qos())
+		msg.ID = int(m.PacketID)
+		msg.Topic = m.Topic
+		msg.Duplicate = m.Duplicate
+		msg.Retained = m.Retained
+		msg.QoS = QOSLevel(m.QoS)
 
 		callback(ctx, c, msg)
 	}
 }
 
 func subscribeOnlyOnce(topic string) execOptWithState {
-	return func(f func(mqtt.Client) error, s *internalState) error {
+	return func(f func(*brokerConnection) error, s *internalState) error {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 

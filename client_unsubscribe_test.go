@@ -10,7 +10,6 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/suite"
 
-	mqtt "github.com/gojek/paho.mqtt.golang"
 	"github.com/gojekfarm/xtools/generic"
 	"github.com/gojekfarm/xtools/generic/slice"
 )
@@ -143,7 +142,7 @@ func (s *ClientUnsubscribeSuite) TestUnsubscribe() {
 			}
 
 			mc := &mockClient{}
-			c.mqttClient = mc
+			mc.useIn(c)
 			tk := t.pahoMock(&mc.Mock)
 
 			ctx := context.Background()
@@ -179,7 +178,7 @@ func (s *ClientUnsubscribeSuite) TestUnsubscribeMiddleware() {
 
 	mc := &mockClient{}
 	mc.Test(s.T())
-	c.mqttClient = mc
+	mc.useIn(c)
 
 	t := &mockToken{}
 	t.On("WaitTimeout", mock.Anything).Return(true)
@@ -218,10 +217,10 @@ func Test_removeSubsFromState(t *testing.T) {
 	t.Run("Success", func(t *testing.T) {
 		s := &internalState{subsCalled: generic.NewSet("topic1", "topic2")}
 		eo := removeSubsFromState("topic1", "topic2")
-		ef := func(cc mqtt.Client) error { return nil }
-		execs := []func(mqtt.Client) error{ef, ef, ef, ef}
+		ef := func(*brokerConnection) error { return nil }
+		execs := []func(*brokerConnection) error{ef, ef, ef, ef}
 
-		err := slice.Reduce(slice.MapConcurrent(execs, func(f func(mqtt.Client) error) error { return eo(f, s) }), accumulateErrors)
+		err := slice.Reduce(slice.MapConcurrent(execs, func(f func(*brokerConnection) error) error { return eo(f, s) }), accumulateErrors)
 		assert.NoError(t, err)
 
 		assert.False(t, s.subsCalled.HasAny("topic1", "topic2"))
@@ -230,10 +229,10 @@ func Test_removeSubsFromState(t *testing.T) {
 	t.Run("Error", func(t *testing.T) {
 		s := &internalState{subsCalled: generic.NewSet("topic1", "topic2")}
 		eo := removeSubsFromState("topic1", "topic2")
-		ef := func(cc mqtt.Client) error { return errors.New("error") }
-		execs := []func(mqtt.Client) error{ef, ef, ef, ef}
+		ef := func(*brokerConnection) error { return errors.New("error") }
+		execs := []func(*brokerConnection) error{ef, ef, ef, ef}
 
-		err := slice.Reduce(slice.MapConcurrent(execs, func(f func(mqtt.Client) error) error { return eo(f, s) }), accumulateErrors)
+		err := slice.Reduce(slice.MapConcurrent(execs, func(f func(*brokerConnection) error) error { return eo(f, s) }), accumulateErrors)
 		assert.Error(t, err)
 
 		assert.True(t, s.subsCalled.HasAll("topic1", "topic2"))

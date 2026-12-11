@@ -219,7 +219,7 @@ func WithClientIDCallback(ctx context.Context, cb ClientIDCallback) context.Cont
 WithClientIDCallback returns a context with the callback that will receive the client ID of the underlying MQTT client used for an operation.
 
 <a name="Client"></a>
-## type [Client](https://github.com/gojek/courier-go/blob/main/client.go#L23-L47)
+## type [Client](https://github.com/gojek/courier-go/blob/main/client.go#L17-L41)
 
 Client allows to communicate with an MQTT broker
 
@@ -230,7 +230,7 @@ type Client struct {
 ```
 
 <a name="NewClient"></a>
-### func [NewClient](https://github.com/gojek/courier-go/blob/main/client.go#L52)
+### func [NewClient](https://github.com/gojek/courier-go/blob/main/client.go#L46)
 
 ```go
 func NewClient(opts ...ClientOption) (*Client, error)
@@ -304,7 +304,7 @@ func main() {
 </details>
 
 <a name="Client.AckTimeout"></a>
-### func \(\*Client\) [AckTimeout](https://github.com/gojek/courier-go/blob/main/client.go#L432)
+### func \(\*Client\) [AckTimeout](https://github.com/gojek/courier-go/blob/main/client.go#L245)
 
 ```go
 func (c *Client) AckTimeout() time.Duration
@@ -313,7 +313,7 @@ func (c *Client) AckTimeout() time.Duration
 AckTimeout returns the ack timeout duration configured for the client
 
 <a name="Client.ConnectTimeout"></a>
-### func \(\*Client\) [ConnectTimeout](https://github.com/gojek/courier-go/blob/main/client.go#L427)
+### func \(\*Client\) [ConnectTimeout](https://github.com/gojek/courier-go/blob/main/client.go#L240)
 
 ```go
 func (c *Client) ConnectTimeout() time.Duration
@@ -331,7 +331,7 @@ func (c *Client) InfoHandler() http.Handler
 InfoHandler returns a http.Handler that exposes the connected clients information
 
 <a name="Client.IsConnected"></a>
-### func \(\*Client\) [IsConnected](https://github.com/gojek/courier-go/blob/main/client.go#L101)
+### func \(\*Client\) [IsConnected](https://github.com/gojek/courier-go/blob/main/client.go#L95)
 
 ```go
 func (c *Client) IsConnected() bool
@@ -340,7 +340,7 @@ func (c *Client) IsConnected() bool
 IsConnected checks whether the client is connected to the broker
 
 <a name="Client.KeepAlive"></a>
-### func \(\*Client\) [KeepAlive](https://github.com/gojek/courier-go/blob/main/client.go#L417)
+### func \(\*Client\) [KeepAlive](https://github.com/gojek/courier-go/blob/main/client.go#L230)
 
 ```go
 func (c *Client) KeepAlive() time.Duration
@@ -349,7 +349,7 @@ func (c *Client) KeepAlive() time.Duration
 KeepAlive returns the keep alive duration configured for the client
 
 <a name="Client.PoolSize"></a>
-### func \(\*Client\) [PoolSize](https://github.com/gojek/courier-go/blob/main/client.go#L437)
+### func \(\*Client\) [PoolSize](https://github.com/gojek/courier-go/blob/main/client.go#L250)
 
 ```go
 func (c *Client) PoolSize() int
@@ -358,7 +358,7 @@ func (c *Client) PoolSize() int
 PoolSize returns the size of the connection pool configured for the client
 
 <a name="Client.Publish"></a>
-### func \(\*Client\) [Publish](https://github.com/gojek/courier-go/blob/main/client_publish.go#L11)
+### func \(\*Client\) [Publish](https://github.com/gojek/courier-go/blob/main/client_publish.go#L9)
 
 ```go
 func (c *Client) Publish(ctx context.Context, topic string, message interface{}, opts ...Option) error
@@ -367,7 +367,7 @@ func (c *Client) Publish(ctx context.Context, topic string, message interface{},
 Publish allows to publish messages to an MQTT broker
 
 <a name="Client.Run"></a>
-### func \(\*Client\) [Run](https://github.com/gojek/courier-go/blob/main/client.go#L129)
+### func \(\*Client\) [Run](https://github.com/gojek/courier-go/blob/main/client.go#L123)
 
 ```go
 func (c *Client) Run(ctx context.Context) error
@@ -376,7 +376,7 @@ func (c *Client) Run(ctx context.Context) error
 Run will start running the Client. This makes Client compatible with github.com/gojekfarm/xrun package. https://pkg.go.dev/github.com/gojekfarm/xrun
 
 <a name="Client.Start"></a>
-### func \(\*Client\) [Start](https://github.com/gojek/courier-go/blob/main/client.go#L114)
+### func \(\*Client\) [Start](https://github.com/gojek/courier-go/blob/main/client.go#L108)
 
 ```go
 func (c *Client) Start() error
@@ -385,7 +385,7 @@ func (c *Client) Start() error
 Start will attempt to connect to the broker.
 
 <a name="Client.Stop"></a>
-### func \(\*Client\) [Stop](https://github.com/gojek/courier-go/blob/main/client.go#L125)
+### func \(\*Client\) [Stop](https://github.com/gojek/courier-go/blob/main/client.go#L119)
 
 ```go
 func (c *Client) Stop()
@@ -414,7 +414,7 @@ func (c *Client) SubscribeMultiple(ctx context.Context, topicsWithQos map[string
 SubscribeMultiple allows to subscribe to messages on multiple topics from an MQTT broker. See Subscribe for calling it on MQTT v5 before Start.
 
 <a name="Client.Unsubscribe"></a>
-### func \(\*Client\) [Unsubscribe](https://github.com/gojek/courier-go/blob/main/client_unsubscribe.go#L11)
+### func \(\*Client\) [Unsubscribe](https://github.com/gojek/courier-go/blob/main/client_unsubscribe.go#L10)
 
 ```go
 func (c *Client) Unsubscribe(ctx context.Context, topics ...string) error
@@ -423,7 +423,7 @@ func (c *Client) Unsubscribe(ctx context.Context, topics ...string) error
 Unsubscribe removes any subscription to messages from an MQTT broker
 
 <a name="Client.UsePublisherMiddleware"></a>
-### func \(\*Client\) [UsePublisherMiddleware](https://github.com/gojek/courier-go/blob/main/client_publish.go#L18)
+### func \(\*Client\) [UsePublisherMiddleware](https://github.com/gojek/courier-go/blob/main/client_publish.go#L16)
 
 ```go
 func (c *Client) UsePublisherMiddleware(mwf ...PublisherMiddlewareFunc)
@@ -450,7 +450,7 @@ func (c *Client) UseSubscriberMiddleware(mwf ...SubscriberMiddlewareFunc)
 UseSubscriberMiddleware appends a SubscriberMiddlewareFunc to the chain. Middleware can be used to intercept or otherwise modify, process or skip subscriptions. They are executed in the order that they are applied to the Client.
 
 <a name="Client.UseUnsubscriberMiddleware"></a>
-### func \(\*Client\) [UseUnsubscriberMiddleware](https://github.com/gojek/courier-go/blob/main/client_unsubscribe.go#L34)
+### func \(\*Client\) [UseUnsubscriberMiddleware](https://github.com/gojek/courier-go/blob/main/client_unsubscribe.go#L33)
 
 ```go
 func (c *Client) UseUnsubscriberMiddleware(mwf ...UnsubscriberMiddlewareFunc)
@@ -459,7 +459,7 @@ func (c *Client) UseUnsubscriberMiddleware(mwf ...UnsubscriberMiddlewareFunc)
 UseUnsubscriberMiddleware appends a UnsubscriberMiddlewareFunc to the chain. Middleware can be used to intercept or otherwise modify, process or skip subscriptions. They are executed in the order that they are applied to the Client.
 
 <a name="Client.WriteTimeout"></a>
-### func \(\*Client\) [WriteTimeout](https://github.com/gojek/courier-go/blob/main/client.go#L422)
+### func \(\*Client\) [WriteTimeout](https://github.com/gojek/courier-go/blob/main/client.go#L235)
 
 ```go
 func (c *Client) WriteTimeout() time.Duration
@@ -525,13 +525,13 @@ type ClientOption interface {
 ```
 
 <a name="WithAckTimeout"></a>
-### func [WithAckTimeout](https://github.com/gojek/courier-go/blob/main/client_options.go#L253)
+### func [WithAckTimeout](https://github.com/gojek/courier-go/blob/main/client_options.go#L255)
 
 ```go
 func WithAckTimeout(duration time.Duration) ClientOption
 ```
 
-
+WithAckTimeout configures how long to wait for broker acknowledgments. For MQTT v5, a caller's earlier context deadline takes precedence.
 
 <a name="WithAddress"></a>
 ### func [WithAddress](https://github.com/gojek/courier-go/blob/main/client_options.go#L148)
@@ -741,7 +741,7 @@ func WithPoolSize(size int) ClientOption
 WithPoolSize configures the client to use a connection pool with the specified size.
 
 <a name="WithResolver"></a>
-### func [WithResolver](https://github.com/gojek/courier-go/blob/main/client_resolver.go#L37)
+### func [WithResolver](https://github.com/gojek/courier-go/blob/main/client_resolver.go#L34)
 
 ```go
 func WithResolver(resolver Resolver) ClientOption
@@ -806,9 +806,9 @@ func WithWriteTimeout(duration time.Duration) ClientOption
 WithWriteTimeout limits how long the client will wait when trying to publish, subscribe or unsubscribe on topic when a context deadline is not set while calling Publisher.Publish, Subscriber.Subscribe, Subscriber.SubscribeMultiple or Unsubscriber.Unsubscribe. Ignored for MQTTv5, where WithAckTimeout bounds the call instead.
 
 <a name="ConnectRetryInterval"></a>
-## type [ConnectRetryInterval](https://github.com/gojek/courier-go/blob/main/client_options.go#L261)
+## type [ConnectRetryInterval](https://github.com/gojek/courier-go/blob/main/client_options.go#L263)
 
-ConnectRetryInterval allows to configure the interval between connection retries. Default value is 10 seconds.
+ConnectRetryInterval enables retries before the first successful connection and sets their interval. WithConnectTimeout limits the startup wait; it does not stop retries after the wait ends.
 
 ```go
 type ConnectRetryInterval time.Duration
@@ -978,7 +978,7 @@ type Logger interface {
 ```
 
 <a name="MQTTClientInfo"></a>
-## type [MQTTClientInfo](https://github.com/gojek/courier-go/blob/main/client_telemetry.go#L15-L26)
+## type [MQTTClientInfo](https://github.com/gojek/courier-go/blob/main/client_telemetry.go#L10-L21)
 
 MQTTClientInfo contains information about the internal MQTT client
 
@@ -1183,7 +1183,7 @@ const (
 ```
 
 <a name="Resolver"></a>
-## type [Resolver](https://github.com/gojek/courier-go/blob/main/client_resolver.go#L29-L34)
+## type [Resolver](https://github.com/gojek/courier-go/blob/main/client_resolver.go#L26-L31)
 
 Resolver sends TCPAddress updates on channel returned by UpdateChan\(\) channel.
 
@@ -1206,7 +1206,7 @@ type Retained bool
 ```
 
 <a name="SharedSubscriptionPredicate"></a>
-## type [SharedSubscriptionPredicate](https://github.com/gojek/courier-go/blob/main/client_options.go#L270)
+## type [SharedSubscriptionPredicate](https://github.com/gojek/courier-go/blob/main/client_options.go#L272)
 
 SharedSubscriptionPredicate allows to configure the predicate function that determines whether a topic is a shared subscription topic.
 
@@ -1380,7 +1380,7 @@ func (smw SubscriberMiddlewareFunc) Middleware(subscriber Subscriber) Subscriber
 Middleware allows SubscriberMiddlewareFunc to implement the subscribeMiddleware interface.
 
 <a name="TCPAddress"></a>
-## type [TCPAddress](https://github.com/gojek/courier-go/blob/main/client_resolver.go#L21-L24)
+## type [TCPAddress](https://github.com/gojek/courier-go/blob/main/client_resolver.go#L18-L21)
 
 TCPAddress specifies Host and Port for remote broker
 
@@ -1392,7 +1392,7 @@ type TCPAddress struct {
 ```
 
 <a name="TCPAddress.String"></a>
-### func \(TCPAddress\) [String](https://github.com/gojek/courier-go/blob/main/client_resolver.go#L26)
+### func \(TCPAddress\) [String](https://github.com/gojek/courier-go/blob/main/client_resolver.go#L23)
 
 ```go
 func (t TCPAddress) String() string

@@ -250,14 +250,16 @@ func WithExponentialStartOptions(options ...StartOption) ClientOption {
 	})
 }
 
+// WithAckTimeout configures how long to wait for broker acknowledgments.
+// For MQTT v5, a caller's earlier context deadline takes precedence.
 func WithAckTimeout(duration time.Duration) ClientOption {
 	return optionFunc(func(o *clientOptions) {
 		o.ackTimeout = duration
 	})
 }
 
-// ConnectRetryInterval allows to configure the interval between connection retries.
-// Default value is 10 seconds.
+// ConnectRetryInterval enables retries before the first successful connection and sets their interval.
+// WithConnectTimeout limits the startup wait; it does not stop retries after the wait ends.
 type ConnectRetryInterval time.Duration
 
 func (i ConnectRetryInterval) apply(o *clientOptions) {

@@ -11,8 +11,7 @@ func (c *Client) initializeConnectionPool() {
 	c.orderedClients = make([]*internalState, 0, c.options.poolSize)
 
 	for i := 0; i < c.options.poolSize; i++ {
-		mqttOpts := toClientOptions(c, c.options, fmt.Sprintf("-%d", i))
-		mqttClient := newMQTTClient(c.options, mqttOpts)
+		mqttClient := c.newMQTTClient(c.options, fmt.Sprintf("-%d", i))
 
 		poolID := fmt.Sprintf("%s-%d", c.options.clientID, i)
 		ic := &internalState{

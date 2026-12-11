@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/suite"
 
 	mqtt "github.com/gojek/paho.mqtt.golang"
+	"github.com/gojek/courier-go/internal/mqtt/v4"
 	"github.com/gojekfarm/xtools/generic"
 )
 
@@ -123,9 +124,9 @@ func (s *ClientSuite) TestStart() {
 	for _, t := range tests {
 		s.Run(t.name, func() {
 			if t.newClientFunc != nil {
-				newClientFunc.Store(t.newClientFunc)
+				mqttv4.NewClientFunc.Store(t.newClientFunc)
 			} else {
-				newClientFunc.Store(mqtt.NewClient)
+				mqttv4.NewClientFunc.Store(mqtt.NewClient)
 			}
 
 			mr := newMockResolver(s.T())
@@ -159,7 +160,7 @@ func (s *ClientSuite) TestStart() {
 			mr.AssertExpectations(s.T())
 		})
 	}
-	newClientFunc.Store(mqtt.NewClient)
+	mqttv4.NewClientFunc.Store(mqtt.NewClient)
 
 	s.Run("WithUninitializedClient", func() {
 		c := &Client{
@@ -177,9 +178,9 @@ func TestNewClientWithResolverOption(t *testing.T) {
 	mc.On("Connect").Return(mt)
 	mc.On("IsConnectionOpen").After(2 * time.Second).Return(true)
 	mc.On("Disconnect", uint(30*time.Second/time.Millisecond)).After(10 * time.Millisecond).Return()
-	newClientFunc.Store(func(_ *mqtt.ClientOptions) mqtt.Client { return mc })
+	mqttv4.NewClientFunc.Store(func(_ *mqtt.ClientOptions) mqtt.Client { return mc })
 	defer func() {
-		newClientFunc.Store(mqtt.NewClient)
+		mqttv4.NewClientFunc.Store(mqtt.NewClient)
 	}()
 
 	mr := newMockResolver(t)
@@ -216,13 +217,13 @@ func TestNewClientWithCredentialFetcher(t *testing.T) {
 			Password: "password",
 		}, nil)
 
-		newClientFunc.Store(func(opts *mqtt.ClientOptions) mqtt.Client {
+		mqttv4.NewClientFunc.Store(func(opts *mqtt.ClientOptions) mqtt.Client {
 			assert.Equal(t, "username", opts.Username)
 			assert.Equal(t, "password", opts.Password)
 			return mqtt.NewClient(opts)
 		})
 		defer func() {
-			newClientFunc.Store(mqtt.NewClient)
+			mqttv4.NewClientFunc.Store(mqtt.NewClient)
 		}()
 
 		c, err := NewClient(append(defOpts, WithCredentialFetcher(mcf))...)
@@ -302,17 +303,11 @@ func Test_reconnectHandler(t *testing.T) {
 	o.onReconnectHandler = func(_ PubSub) {
 		t.Logf("reconnectHandler called")
 	}
-	c := &Client{
-		options: o,
-		mqttClient: mqtt.NewClient(&mqtt.ClientOptions{
-			ClientID: "clientID",
-		}),
-	}
+	c := &Client{options: o}
 
 	ml.On("Info", mock.Anything, "reconnecting", map[string]any{"client_id": "clientID"}).Return()
 
-	f := reconnectHandler(c, c.options)
-	f(c.mqttClient, &mqtt.ClientOptions{ClientID: "clientID"})
+	c.onReconnecting("clientID")
 }
 
 func Test_connectionLostHandler(t *testing.T) {
@@ -324,7 +319,7 @@ func Test_connectionLostHandler(t *testing.T) {
 	}
 	c := &Client{
 		options:    o,
-		mqttClient: mqtt.NewClient(&mqtt.ClientOptions{ClientID: "clientID"}),
+		mqttClient: &brokerConnection{info: MQTTClientInfo{ClientID: "clientID"}},
 	}
 
 	ml.On("Error", mock.Anything, mock.MatchedBy(func(err error) bool {
@@ -334,8 +329,7 @@ func Test_connectionLostHandler(t *testing.T) {
 		"client_id": "clientID",
 	}).Return()
 
-	f := connectionLostHandler(c, c.options)
-	f(c.mqttClient, errors.New("disconnected"))
+	c.onConnectionLost(c.mqttClient, errors.New("disconnected"))
 	ml.AssertExpectations(t)
 }
 
@@ -345,8 +339,7 @@ func Test_onConnectHandler(t *testing.T) {
 		t.Logf("onConnectHandler called")
 	}
 	c := &Client{options: o}
-	f := onConnectHandler(c, c.options)
-	f(c.mqttClient)
+	c.onConnect()
 }
 
 // mocks
@@ -358,6 +351,10 @@ func newMockClient(t *testing.T) *mockClient {
 
 type mockClient struct {
 	mock.Mock
+}
+
+func (m *mockClient) useIn(c *Client) {
+	c.mqttClient.Connection.(*mqttv4.Client).SetPaho(m)
 }
 
 func (m *mockClient) IsConnected() bool {
@@ -486,7 +483,7 @@ func matchErr(want error) any {
 }
 
 func TestClient_removeStoredSubsCalled(t *testing.T) {
-	cc1 := mqtt.NewClient(&mqtt.ClientOptions{})
+	cc1 := &brokerConnection{}
 
 	c := &Client{mqttClients: map[string]*internalState{
 		"clientID-1": {
@@ -495,7 +492,7 @@ func TestClient_removeStoredSubsCalled(t *testing.T) {
 		},
 		"clientID-2": {
 			subsCalled: generic.NewSet("topic"),
-			client:     mqtt.NewClient(&mqtt.ClientOptions{}),
+			client:     &brokerConnection{},
 		},
 	}}
 

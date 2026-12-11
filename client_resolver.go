@@ -4,14 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"reflect"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/hashicorp/go-multierror"
 
-	mqtt "github.com/gojek/paho.mqtt.golang"
 	"github.com/gojekfarm/xtools/generic"
 	"github.com/gojekfarm/xtools/generic/slice"
 	"github.com/gojekfarm/xtools/generic/xmap"
@@ -85,9 +82,9 @@ func (c *Client) resumeSubscriptions() error {
 	}), accumulateErrors)
 }
 
-func (c *Client) reloadClients(clients map[string]mqtt.Client) {
+func (c *Client) reloadClients(clients map[string]*brokerConnection) {
 	oldClients := xmap.Values(c.mqttClients)
-	ocs := slice.Map(oldClients, func(is *internalState) mqtt.Client { return is.client })
+	ocs := slice.Map(oldClients, func(is *internalState) *brokerConnection { return is.client })
 
 	if len(clients) > 0 {
 		ncs := make(map[string]*internalState, len(clients))
@@ -108,7 +105,7 @@ func (c *Client) reloadClients(clients map[string]mqtt.Client) {
 		"newIds": slice.Map(xmap.Values(clients), clientIDMapper),
 	})
 
-	go func(oldClients []mqtt.Client, newClientsLen int) {
+	go func(oldClients []*brokerConnection, newClientsLen int) {
 		if len(oldClients) == 0 || newClientsLen == 0 {
 			c.options.logger.Info(context.Background(), "skipping disconnections", map[string]any{})
 
@@ -119,13 +116,13 @@ func (c *Client) reloadClients(clients map[string]mqtt.Client) {
 	}(ocs, len(clients))
 }
 
-func (c *Client) disconnectAll(cls []mqtt.Client) {
-	slice.MapConcurrent(cls, func(cc mqtt.Client) error {
+func (c *Client) disconnectAll(cls []*brokerConnection) {
+	slice.MapConcurrent(cls, func(cc *brokerConnection) error {
 		c.options.logger.Info(context.Background(), "disconnecting client", map[string]any{
 			"clientID": clientIDMapper(cc),
 		})
 
-		cc.Disconnect(uint(c.options.gracefulShutdownPeriod / time.Millisecond))
+		cc.Disconnect(c.options.gracefulShutdownPeriod)
 
 		return nil
 	})
@@ -136,7 +133,7 @@ type indexAddress struct {
 	addr  TCPAddress
 }
 
-func (c *Client) multipleClients(addrs []TCPAddress) map[string]mqtt.Client {
+func (c *Client) multipleClients(addrs []TCPAddress) map[string]*brokerConnection {
 	clients := &sync.Map{}
 	currRev := c.multiConnRevision.Load()
 
@@ -147,42 +144,31 @@ func (c *Client) multipleClients(addrs []TCPAddress) map[string]mqtt.Client {
 		opts := *c.options
 		opts.brokerAddress = ia.addr.String()
 
-		pOpts := toClientOptions(c, &opts, fmt.Sprintf("-%d-%d", ia.index, currRev+1))
-		cc := newMQTTClient(c.options, pOpts)
+		cc := c.newMQTTClient(&opts, fmt.Sprintf("-%d-%d", ia.index, currRev+1))
 
 		clients.Store(fmt.Sprintf("%s-%d", ia.addr.String(), ia.index), cc)
 
 		c.options.logger.Info(ctx, "attempting connection", map[string]any{
 			"multiConnRevision": currRev,
-			"clientID":          pOpts.ClientID,
+			"clientID":          cc.info.ClientID,
 		})
 
-		t := cc.Connect()
-
-		if !t.WaitTimeout(c.options.connectTimeout) {
-			c.options.logger.Error(ctx, ErrConnectTimeout, map[string]any{
-				"clientID": pOpts.ClientID,
-			})
-
-			return ErrConnectTimeout
-		}
-
-		err := t.Error()
+		err := cc.connect(ctx)
 		if err != nil {
-			c.options.logger.Error(ctx, err, map[string]any{"clientID": pOpts.ClientID})
+			c.options.logger.Error(ctx, err, map[string]any{"clientID": cc.info.ClientID})
 		}
 
 		return err
 	})
 
-	res := map[string]mqtt.Client{}
+	res := map[string]*brokerConnection{}
 	anyConnected := false
 
 	clients.Range(func(key, value interface{}) bool {
 		// nolint: errcheck
-		cc := value.(mqtt.Client)
+		cc := value.(*brokerConnection)
 
-		if cc.IsConnectionOpen() {
+		if cc.IsConnected() {
 			anyConnected = true
 		}
 
@@ -215,33 +201,33 @@ func (c *Client) multipleClients(addrs []TCPAddress) map[string]mqtt.Client {
 	return res
 }
 
-func (c *Client) newClient(addrs []TCPAddress, attempt int) mqtt.Client {
-	addr := addrs[attempt%len(addrs)]
-
+func (c *Client) newClient(addrs []TCPAddress) *brokerConnection {
 	opts := *c.options
-	opts.brokerAddress = fmt.Sprintf("%s:%d", addr.Host, addr.Port)
 
-	cc := newMQTTClient(c.options, toClientOptions(c, &opts, ""))
+	for i := 0; ; i = (i + 1) % len(addrs) {
+		addr := addrs[i]
+		opts.brokerAddress = addr.String()
 
-	t := cc.Connect()
-	if !t.WaitTimeout(c.options.connectTimeout) {
-		return c.newClient(addrs, attempt+1)
+		cc := c.newMQTTClient(&opts, "")
+		err := cc.connect(context.Background())
+
+		if err == nil {
+			return cc
+		}
+
+		// A readiness timeout doesn't stop initial retries. This connection is being discarded.
+		cc.Disconnect(0)
+
+		if !errors.Is(err, ErrConnectTimeout) {
+			c.options.logger.Error(context.Background(), err, map[string]any{
+				"action": "newClient",
+				"addr":   addr,
+			})
+		}
 	}
-
-	if err := t.Error(); err != nil {
-		// TODO: add retry backoff or use ExponentialStartStrategy utility
-		c.options.logger.Error(context.Background(), err, map[string]any{
-			"action": "newClient",
-			"addr":   addr,
-		})
-
-		return c.newClient(addrs, attempt+1)
-	}
-
-	return cc
 }
 
-func (c *Client) reloadClient(cc mqtt.Client) {
+func (c *Client) reloadClient(cc *brokerConnection) {
 	c.clientMu.Lock()
 	defer c.clientMu.Unlock()
 
@@ -250,7 +236,7 @@ func (c *Client) reloadClient(cc mqtt.Client) {
 
 	go func() {
 		if oldClient != nil {
-			oldClient.Disconnect(uint(c.options.gracefulShutdownPeriod / time.Millisecond))
+			oldClient.Disconnect(c.options.gracefulShutdownPeriod)
 		}
 	}()
 }
@@ -281,18 +267,4 @@ func singleLineFormatFunc(es []error) string {
 	return fmt.Sprintf(
 		"%d errors occurred: %s",
 		len(es), strings.Join(errorsList, " | "))
-}
-
-func clientIDMapper(cc mqtt.Client) string {
-	if cc == nil {
-		return "<nil-client>"
-	}
-
-	r := cc.OptionsReader()
-
-	if reflect.ValueOf(r).FieldByName("options").IsNil() {
-		return "<nil-options>"
-	}
-
-	return r.ClientID()
 }

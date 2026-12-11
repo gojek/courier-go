@@ -5,8 +5,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-
-	mqtt "github.com/gojek/paho.mqtt.golang"
 )
 
 func TestOptionsImplementInterface(t *testing.T) {
@@ -40,7 +38,7 @@ type invalidExecOpt bool
 func (ieo invalidExecOpt) isExecOpt() {}
 
 func TestClient_execMultiConn_invalidExecOption(t *testing.T) {
-	assert.EqualError(t, new(Client).execMultiConn(context.Background(), func(mqtt.Client) error {
+	assert.EqualError(t, new(Client).execMultiConn(context.Background(), func(*brokerConnection) error {
 		return nil
 	}, invalidExecOpt(true)), errInvalidExecOpt.Error())
 }

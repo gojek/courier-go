@@ -7,7 +7,6 @@ import (
 	"sync"
 	"sync/atomic"
 
-	mqtt "github.com/gojek/paho.mqtt.golang"
 	"github.com/gojekfarm/xtools/generic"
 	"github.com/gojekfarm/xtools/generic/slice"
 	"github.com/gojekfarm/xtools/generic/xmap"
@@ -18,7 +17,7 @@ var errInvalidExecOpt = errors.New("courier: invalid exec option")
 type internalState struct {
 	// currently holds only shared subscriptions info
 	subsCalled generic.Set[string]
-	client     mqtt.Client
+	client     *brokerConnection
 	mu         sync.Mutex
 }
 
@@ -28,7 +27,7 @@ type execOptConst int
 
 func (eoc execOptConst) isExecOpt() {}
 
-type execOptWithState func(func(mqtt.Client) error, *internalState) error
+type execOptWithState func(func(*brokerConnection) error, *internalState) error
 
 func (eof execOptWithState) isExecOpt() {}
 
@@ -49,7 +48,7 @@ func (ac *atomicCounter) next() uint64 {
 	return current
 }
 
-func (c *Client) execute(ctx context.Context, f func(mqtt.Client) error, eo execOpt) error {
+func (c *Client) execute(ctx context.Context, f func(*brokerConnection) error, eo execOpt) error {
 	c.clientMu.RLock()
 	defer c.clientMu.RUnlock()
 
@@ -66,7 +65,7 @@ func (c *Client) execute(ctx context.Context, f func(mqtt.Client) error, eo exec
 	return f(c.mqttClient)
 }
 
-func (c *Client) execMultiConn(ctx context.Context, f func(mqtt.Client) error, eo execOpt) error {
+func (c *Client) execMultiConn(ctx context.Context, f func(*brokerConnection) error, eo execOpt) error {
 	var ccs []*internalState
 
 	if eo == execOneRoundRobin {

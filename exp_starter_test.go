@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/suite"
 
+	"github.com/gojek/courier-go/internal/mqtt/v4"
 	mqtt "github.com/gojek/paho.mqtt.golang"
 )
 
@@ -25,7 +26,7 @@ func TestExponentialStartStrategySuite(t *testing.T) {
 }
 
 func (s *ExponentialStartStrategySuite) SetupSuite() {
-	newClientFunc.Store(func(o *mqtt.ClientOptions) mqtt.Client {
+	mqttv4.NewClientFunc.Store(func(o *mqtt.ClientOptions) mqtt.Client {
 		m := &mockClient{}
 		m.Test(s.T())
 		s.mockClient = m
@@ -34,7 +35,7 @@ func (s *ExponentialStartStrategySuite) SetupSuite() {
 }
 
 func (s *ExponentialStartStrategySuite) TearDownSuite() {
-	newClientFunc.Store(mqtt.NewClient)
+	mqttv4.NewClientFunc.Store(mqtt.NewClient)
 }
 
 func (s *ExponentialStartStrategySuite) TestSuccessfulStartOnFirstTry() {

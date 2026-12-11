@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/suite"
 
-	mqtt "github.com/gojek/paho.mqtt.golang"
+	"github.com/gojek/courier-go/internal/mqtt/transport"
 	"github.com/gojekfarm/xtools/generic"
 	"github.com/gojekfarm/xtools/generic/slice"
 )
@@ -155,7 +155,7 @@ func (s *ClientSubscribeSuite) TestSubscribe() {
 			}
 
 			mc := &mockClient{}
-			c.mqttClient = mc
+			mc.useIn(c)
 			tk := t.pahoMock(&mc.Mock)
 
 			ctx := context.Background()
@@ -273,7 +273,7 @@ func (s *ClientSubscribeSuite) TestSubscribeMultiple() {
 			}
 
 			mc := &mockClient{}
-			c.mqttClient = mc
+			mc.useIn(c)
 			tk := t.pahoMock(&mc.Mock)
 
 			err = c.SubscribeMultiple(context.Background(), topics, callback)
@@ -296,7 +296,7 @@ func (s *ClientSubscribeSuite) TestSubscribeMiddleware() {
 
 	mc := &mockClient{}
 	mc.Test(s.T())
-	c.mqttClient = mc
+	mc.useIn(c)
 
 	t := &mockToken{}
 	t.On("WaitTimeout", mock.Anything).Return(true)
@@ -352,7 +352,8 @@ func (s *ClientSubscribeSuite) Test_callbackWrapper() {
 	c, err := NewClient(defOpts...)
 	s.NoError(err)
 
-	f := callbackWrapper(c, func(_ context.Context, _ PubSub, m *Message) {
+	handler := callbackWrapper(c, c.mqttClient.info.ClientID, func(ctx context.Context, _ PubSub, m *Message) {
+		s.Equal(c.mqttClient.info.ClientID, ClientIDFromContext(ctx))
 		s.True(m.Retained)
 		s.True(m.Duplicate)
 		s.Equal(QOSOne, m.QoS)
@@ -367,15 +368,13 @@ func (s *ClientSubscribeSuite) Test_callbackWrapper() {
 		s.Equal("value", val)
 	})
 
-	f(c.mqttClient, &testMsg{
-		duplicate: true,
-		qos:       1,
-		retained:  true,
-		topic:     "test",
-		messageID: 1,
-		payload:   []byte(`{"key":"value"}`),
-		once:      sync.Once{},
-		ack:       func() {},
+	handler(transport.Delivery{
+		Topic:     "test",
+		Payload:   []byte(`{"key":"value"}`),
+		PacketID:  1,
+		QoS:       1,
+		Duplicate: true,
+		Retained:  true,
 	})
 }
 
@@ -423,13 +422,13 @@ func Test_subscribeOnlyOnce(t *testing.T) {
 		s := &internalState{subsCalled: generic.NewSet[string]()}
 		eo := subscribeOnlyOnce("topic")
 		counter := atomic.Int32{}
-		ef := func(mqtt.Client) error {
+		ef := func(*brokerConnection) error {
 			counter.Add(1)
 			return nil
 		}
-		execs := []func(mqtt.Client) error{ef, ef, ef, ef}
+		execs := []func(*brokerConnection) error{ef, ef, ef, ef}
 
-		err := slice.Reduce(slice.MapConcurrent(execs, func(f func(mqtt.Client) error) error { return eo(f, s) }), accumulateErrors)
+		err := slice.Reduce(slice.MapConcurrent(execs, func(f func(*brokerConnection) error) error { return eo(f, s) }), accumulateErrors)
 		assert.NoError(t, err)
 		assert.Equal(t, int32(1), counter.Load())
 	})
@@ -438,13 +437,13 @@ func Test_subscribeOnlyOnce(t *testing.T) {
 		s := &internalState{subsCalled: generic.NewSet[string]()}
 		eo := subscribeOnlyOnce("topic")
 		counter := atomic.Int32{}
-		ef := func(mqtt.Client) error {
+		ef := func(*brokerConnection) error {
 			counter.Add(1)
 			return errors.New("error")
 		}
-		execs := []func(mqtt.Client) error{ef, ef, ef, ef}
+		execs := []func(*brokerConnection) error{ef, ef, ef, ef}
 
-		err := slice.Reduce(slice.MapConcurrent(execs, func(f func(mqtt.Client) error) error { return eo(f, s) }), accumulateErrors)
+		err := slice.Reduce(slice.MapConcurrent(execs, func(f func(*brokerConnection) error) error { return eo(f, s) }), accumulateErrors)
 		assert.Error(t, err)
 		assert.Equal(t, int32(4), counter.Load())
 	})

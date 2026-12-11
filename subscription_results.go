@@ -4,7 +4,7 @@ import (
 	"context"
 	"sync"
 
-	"github.com/gojek/courier-go/internal/mqttv5"
+	"github.com/gojek/courier-go/internal/mqtt/transport"
 )
 
 type subscriptionResultsKey struct{}
@@ -39,7 +39,7 @@ func recordSubscriptionResult(ctx context.Context, topic string, err error) {
 	}
 
 	outcome := subscriptionFailed
-	if mqttv5.SubscriptionApplied(err, topic) {
+	if transport.SubscriptionApplied(err, topic) {
 		outcome = subscriptionApplied
 	}
 

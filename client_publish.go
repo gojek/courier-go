@@ -3,8 +3,6 @@ package courier
 import (
 	"bytes"
 	"context"
-
-	mqtt "github.com/gojek/paho.mqtt.golang"
 )
 
 // Publish allows to publish messages to an MQTT broker
@@ -37,8 +35,8 @@ func publishHandler(c *Client) Publisher {
 
 		o := composeOptions(opts)
 
-		return c.execute(ctx, func(cc mqtt.Client) error {
-			return c.handleToken(ctx, cc.Publish(topic, o.qos, o.retained, buf.Bytes()), ErrPublishTimeout)
+		return c.execute(ctx, func(cc *brokerConnection) error {
+			return operationError(ctx, cc.Publish(ctx, topic, o.qos, o.retained, buf.Bytes()), ErrPublishTimeout)
 		}, execOneRoundRobin)
 	})
 }

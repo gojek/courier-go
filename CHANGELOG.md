@@ -19,6 +19,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - An MQTT v5 `Subscribe` call made before `Start` now registers its handler immediately instead of
   failing with `ErrNotStarted`, so messages a resumed session had queued are delivered instead of
   silently dropped
+- MQTT v5 clients can call `Start` again after an initial failure. Opt-in initial retries continue
+  after a startup wait times out, and publish, subscribe, and unsubscribe honor caller cancellation.
 
 ## [0.7.17]
 

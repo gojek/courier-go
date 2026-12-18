@@ -3,11 +3,13 @@ package otelcourier
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	prom "github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -270,6 +272,9 @@ func Test_instrumentCallback(t *testing.T) {
 		Topic:    "test-topic",
 		QoS:      courier.QOSOne,
 		Retained: true,
+		UserProperties: map[string]string{
+			"traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+		},
 	})
 
 	spans := sr.Ended()
@@ -278,6 +283,7 @@ func Test_instrumentCallback(t *testing.T) {
 
 	t.Run("Span", func(t *testing.T) {
 		assert.Equal(t, "c8e801456e8232f618c49c6f65f101db", span.SpanContext().TraceID().String())
+		assert.Equal(t, "1986c136102242cd", span.Parent().SpanID().String(), "the legacy parent wins over native User Properties")
 		assert.Equal(t, "Test_instrumentCallback.func2", span.Name())
 	})
 
@@ -339,4 +345,90 @@ func Test_instrumentCallbackDisabled(t *testing.T) {
 
 	spans := sr.Ended()
 	require.Len(t, spans, 0)
+}
+
+func Test_instrumentCallbackExtractsUserProperties(t *testing.T) {
+	tp := trace.NewTracerProvider()
+	sr := tracetest.NewSpanRecorder()
+	tp.RegisterSpanProcessor(sr)
+
+	m := New("test-service",
+		WithTracerProvider(tp),
+		WithMeterProvider(metric.NewMeterProvider()),
+		WithTextMapPropagator(propagation.NewCompositeTextMapPropagator(&propagation.TraceContext{})),
+	)
+
+	callback := m.instrumentCallback(func(context.Context, courier.PubSub, *courier.Message) {})
+
+	c, _ := courier.NewClient()
+	callback(context.Background(), c, &courier.Message{
+		Topic: "test-topic",
+		UserProperties: map[string]string{
+			"traceparent": "00-c8e801456e8232f618c49c6f65f101db-1986c136102242cd-01",
+		},
+	})
+
+	spans := sr.Ended()
+	require.Len(t, spans, 1)
+	assert.Equal(t, "c8e801456e8232f618c49c6f65f101db", spans[0].SpanContext().TraceID().String())
+	assert.Equal(t, "1986c136102242cd", spans[0].Parent().SpanID().String())
+}
+
+func TestMQTTv5TracePropagation(t *testing.T) {
+	topic := fmt.Sprintf("otel-native-%d", time.Now().UnixNano())
+	c, err := courier.NewClient(append(defOpts[:len(defOpts):len(defOpts)],
+		courier.WithClientID(topic), courier.WithMQTTVersion(courier.MQTTv5))...)
+	require.NoError(t, err)
+
+	sr := tracetest.NewSpanRecorder()
+	tp := trace.NewTracerProvider(trace.WithSpanProcessor(sr))
+	propagator := propagation.TraceContext{}
+	m := New("test-service", WithTracerProvider(tp), WithTextMapPropagator(propagator))
+	c.UsePublisherMiddleware(m.PublisherMiddleware)
+	c.UseSubscriberMiddleware(m.SubscriberMiddleware)
+	require.NoError(t, c.Start())
+	t.Cleanup(c.Stop)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	type delivery struct {
+		msg   *courier.Message
+		trace oteltrace.SpanContext
+	}
+
+	got := make(chan delivery, 1)
+	require.NoError(t, c.Subscribe(ctx, topic, func(ctx context.Context, _ courier.PubSub, msg *courier.Message) {
+		got <- delivery{msg, oteltrace.SpanContextFromContext(ctx)}
+	}, courier.QOSOne))
+
+	const payload = `{"data":"original"}`
+	require.NoError(t, c.Publish(ctx, topic, json.RawMessage(payload), courier.QOSOne))
+
+	var received delivery
+	select {
+	case received = <-got:
+	case <-ctx.Done():
+		t.Fatal("waiting for MQTT v5 delivery:", ctx.Err())
+	}
+
+	assert.Equal(t, courier.QOSOne, received.msg.QoS)
+	var body json.RawMessage
+	require.NoError(t, received.msg.DecodePayload(&body))
+	assert.Equal(t, payload, string(body))
+
+	var published oteltrace.SpanContext
+	for _, span := range sr.Ended() {
+		if span.Name() == publishSpanName {
+			published = span.SpanContext()
+		}
+	}
+
+	require.True(t, published.IsValid())
+	wire := propagator.Extract(context.Background(), propagation.MapCarrier(received.msg.UserProperties))
+	wireParent := oteltrace.SpanContextFromContext(wire)
+	assert.Equal(t, published.SpanID(), wireParent.SpanID())
+	assert.Equal(t, published.TraceID(), wireParent.TraceID())
+	assert.Equal(t, published.TraceID(), received.trace.TraceID())
+	assert.NotEqual(t, published.SpanID(), received.trace.SpanID())
 }

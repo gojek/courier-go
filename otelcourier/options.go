@@ -36,8 +36,8 @@ func WithTextMapPropagator(propagator propagation.TextMapPropagator) Option {
 	return optFn(func(opts *options) { opts.propagator = propagator })
 }
 
-// WithTextMapCarrierExtractFunc is used to specify the function which should be used to
-// extract propagation.TextMapCarrier from the ongoing context.Context.
+// WithTextMapCarrierExtractFunc specifies how to get a legacy propagation.TextMapCarrier from the context.
+// The propagator reads it after MQTT v5 User Properties; a valid legacy trace parent takes precedence.
 func WithTextMapCarrierExtractFunc(fn func(context.Context) propagation.TextMapCarrier) Option {
 	return optFn(func(opts *options) { opts.textMapCarrierExtractor = fn })
 }

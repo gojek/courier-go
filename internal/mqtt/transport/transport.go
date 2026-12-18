@@ -21,6 +21,21 @@ type Connection interface {
 	Unsubscribe(ctx context.Context, topics ...string) error
 }
 
+// Properties are the MQTT v5 properties of a PUBLISH packet. MQTT v3.1.1 connections ignore them.
+type Properties struct {
+	UserProperties  map[string]string
+	ContentType     string
+	ResponseTopic   string
+	CorrelationData []byte
+}
+
+// PropertyPublisher is implemented by connections that can send PUBLISH properties.
+type PropertyPublisher interface {
+	PublishWithProperties(
+		ctx context.Context, topic string, qos byte, retained bool, payload []byte, props *Properties,
+	) error
+}
+
 // Delivery is the part of an incoming PUBLISH that Courier exposes to a handler.
 type Delivery struct {
 	Topic     string
@@ -29,6 +44,8 @@ type Delivery struct {
 	QoS       byte
 	Duplicate bool
 	Retained  bool
+	// Properties is nil unless the connection is MQTT v5 and the publisher sent any.
+	Properties *Properties
 }
 
 // MessageHandler receives an incoming delivery on one connection.

@@ -35,6 +35,13 @@ MQTT v5 sessions are configured with `WithCleanStart` and `WithSessionExpiryInte
 
 For an address-based MQTT v5 client, `Start` returns the initial connection error by default. You can call `Start` again on the same client. Set `ConnectRetryInterval` to retry the initial connection in the background, even if `Start` returns `ErrConnectTimeout`. Call `Stop` to end those retries. `WithAutoReconnect` controls what happens after an established connection drops.
 
+User Properties are sent with `courier.WithUserProperties` and received on `courier.Message.UserProperties`:
+
+```go
+ctx := courier.WithUserProperties(context.Background(), map[string]string{"tenant": "acme"})
+_ = c.Publish(ctx, "topic", "payload", courier.QOSOne)
+```
+
 On MQTT v5, publish and subscription operations use the caller's context. `WithAckTimeout` bounds the broker acknowledgment wait, and an earlier caller deadline takes precedence. Canceling a wait does not undo a packet the broker has already received.
 
 ### Usage

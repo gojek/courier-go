@@ -29,6 +29,17 @@ func (cc *brokerConnection) connect(ctx context.Context) error {
 	return err
 }
 
+// publish sends the MQTT v5 properties carried by ctx when the driver supports them, MQTT v3.1.1 ignores them.
+func (cc *brokerConnection) publish(
+	ctx context.Context, topic string, qos byte, retained bool, payload []byte,
+) error {
+	if pp, ok := cc.Connection.(transport.PropertyPublisher); ok {
+		return pp.PublishWithProperties(ctx, topic, qos, retained, payload, publishPropsFromContext(ctx))
+	}
+
+	return cc.Publish(ctx, topic, qos, retained, payload)
+}
+
 func (c *Client) newMQTTClient(o *clientOptions, idSuffix string) *brokerConnection {
 	id := o.clientID
 	if id == "" {

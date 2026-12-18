@@ -126,8 +126,22 @@ func logResubscribeFailures(errs log.Logger, subs []paho.SubscribeOptions, resp 
 	}
 }
 
-// Publish publishes a message.
+// Publish publishes a message without MQTT v5 properties.
 func (c *Client) Publish(ctx context.Context, topic string, qos byte, retained bool, payload []byte) error {
+	return c.PublishWithProperties(ctx, topic, qos, retained, payload, nil)
+}
+
+// PublishWithProperties publishes a message with the given MQTT v5 properties.
+// Cancelling ctx stops waiting for the connection or an acknowledgement. It does not recall a packet
+// already sent or interrupt a socket write in progress.
+func (c *Client) PublishWithProperties(
+	ctx context.Context, topic string, qos byte, retained bool, payload []byte, props *transport.Properties,
+) error {
+	properties, err := packetProperties(props)
+	if err != nil {
+		return err
+	}
+
 	cm, err := c.getConnectionManager(ctx)
 	if err != nil {
 		return err
@@ -136,7 +150,7 @@ func (c *Client) Publish(ctx context.Context, topic string, qos byte, retained b
 	ctx, cancel := context.WithTimeout(ctx, c.opTimeout())
 	defer cancel()
 
-	p := &paho.Publish{Topic: topic, QoS: qos, Retain: retained, Payload: payload}
+	p := &paho.Publish{Topic: topic, QoS: qos, Retain: retained, Payload: payload, Properties: properties}
 	resp, err := cm.Publish(ctx, p)
 
 	// Only wait and retry when Paho did not send the packet because the connection was down.
@@ -195,12 +209,13 @@ func (c *Client) route(m *connectionManager, pr paho.PublishReceived) (bool, err
 	}
 
 	delivery := transport.Delivery{
-		Topic:     pr.Packet.Topic,
-		Payload:   pr.Packet.Payload,
-		PacketID:  pr.Packet.PacketID,
-		QoS:       pr.Packet.QoS,
-		Duplicate: pr.Packet.Duplicate(),
-		Retained:  pr.Packet.Retain,
+		Topic:      pr.Packet.Topic,
+		Payload:    pr.Packet.Payload,
+		PacketID:   pr.Packet.PacketID,
+		QoS:        pr.Packet.QoS,
+		Duplicate:  pr.Packet.Duplicate(),
+		Retained:   pr.Packet.Retain,
+		Properties: deliveryProperties(pr.Packet.Properties),
 	}
 
 	for _, h := range handlers {

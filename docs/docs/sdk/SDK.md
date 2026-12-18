@@ -13,9 +13,14 @@ Package courier contains the client that can be used to interact with the courie
 - [Variables](#variables)
 - [func ClientIDFromContext\(ctx context.Context\) string](#ClientIDFromContext)
 - [func ExponentialStartStrategy\(ctx context.Context, c interface\{ Start\(\) error \}, opts ...StartOption\)](#ExponentialStartStrategy)
+- [func UserPropertiesFromContext\(ctx context.Context\) map\[string\]string](#UserPropertiesFromContext)
 - [func Version\(\) string](#Version)
 - [func WaitForConnection\(c ConnectionInformer, waitFor time.Duration, tick time.Duration\) bool](#WaitForConnection)
 - [func WithClientIDCallback\(ctx context.Context, cb ClientIDCallback\) context.Context](#WithClientIDCallback)
+- [func WithContentType\(ctx context.Context, contentType string\) context.Context](#WithContentType)
+- [func WithCorrelationData\(ctx context.Context, data \[\]byte\) context.Context](#WithCorrelationData)
+- [func WithResponseTopic\(ctx context.Context, topic string\) context.Context](#WithResponseTopic)
+- [func WithUserProperties\(ctx context.Context, props map\[string\]string\) context.Context](#WithUserProperties)
 - [type Client](#Client)
   - [func NewClient\(opts ...ClientOption\) \(\*Client, error\)](#NewClient)
   - [func \(c \*Client\) AckTimeout\(\) time.Duration](#Client.AckTimeout)
@@ -174,7 +179,7 @@ var UseMultiConnectionMode = multiConnMode{}
 ```
 
 <a name="ClientIDFromContext"></a>
-## func [ClientIDFromContext](https://github.com/gojek/courier-go/blob/main/context.go#L29)
+## func [ClientIDFromContext](https://github.com/gojek/courier-go/blob/main/context.go#L36)
 
 ```go
 func ClientIDFromContext(ctx context.Context) string
@@ -190,6 +195,15 @@ func ExponentialStartStrategy(ctx context.Context, c interface{ Start() error },
 ```
 
 ExponentialStartStrategy will keep attempting to call Client.Start in the background and retry on error, it will never exit unless the context used to invoke is cancelled. This will NOT stop the client, that is the responsibility of caller.
+
+<a name="UserPropertiesFromContext"></a>
+## func [UserPropertiesFromContext](https://github.com/gojek/courier-go/blob/main/context.go#L53)
+
+```go
+func UserPropertiesFromContext(ctx context.Context) map[string]string
+```
+
+UserPropertiesFromContext returns a copy of the user properties set with WithUserProperties, nil if none.
 
 <a name="Version"></a>
 ## func [Version](https://github.com/gojek/courier-go/blob/main/version.go#L4)
@@ -210,13 +224,49 @@ func WaitForConnection(c ConnectionInformer, waitFor time.Duration, tick time.Du
 WaitForConnection checks if the Client is connected, it calls ConnectionInformer.IsConnected after every tick and waitFor is the maximum duration it can block. Returns true only when ConnectionInformer.IsConnected returns true
 
 <a name="WithClientIDCallback"></a>
-## func [WithClientIDCallback](https://github.com/gojek/courier-go/blob/main/context.go#L13)
+## func [WithClientIDCallback](https://github.com/gojek/courier-go/blob/main/context.go#L20)
 
 ```go
 func WithClientIDCallback(ctx context.Context, cb ClientIDCallback) context.Context
 ```
 
 WithClientIDCallback returns a context with the callback that will receive the client ID of the underlying MQTT client used for an operation.
+
+<a name="WithContentType"></a>
+## func [WithContentType](https://github.com/gojek/courier-go/blob/main/context.go#L67)
+
+```go
+func WithContentType(ctx context.Context, contentType string) context.Context
+```
+
+WithContentType returns a context carrying the MQTT v5 Content Type to be sent with Publish, it is ignored when the client uses MQTT v3.1.1.
+
+<a name="WithCorrelationData"></a>
+## func [WithCorrelationData](https://github.com/gojek/courier-go/blob/main/context.go#L79)
+
+```go
+func WithCorrelationData(ctx context.Context, data []byte) context.Context
+```
+
+WithCorrelationData returns a context carrying the MQTT v5 Correlation Data to be sent with Publish, it is ignored when the client uses MQTT v3.1.1. It copies data.
+
+<a name="WithResponseTopic"></a>
+## func [WithResponseTopic](https://github.com/gojek/courier-go/blob/main/context.go#L73)
+
+```go
+func WithResponseTopic(ctx context.Context, topic string) context.Context
+```
+
+WithResponseTopic returns a context carrying the MQTT v5 Response Topic to be sent with Publish, it is ignored when the client uses MQTT v3.1.1.
+
+<a name="WithUserProperties"></a>
+## func [WithUserProperties](https://github.com/gojek/courier-go/blob/main/context.go#L48)
+
+```go
+func WithUserProperties(ctx context.Context, props map[string]string) context.Context
+```
+
+WithUserProperties returns a context carrying MQTT v5 user properties to be sent with Publish, they are ignored when the client uses MQTT v3.1.1. It copies props.
 
 <a name="Client"></a>
 ## type [Client](https://github.com/gojek/courier-go/blob/main/client.go#L17-L41)
@@ -468,7 +518,7 @@ func (c *Client) WriteTimeout() time.Duration
 WriteTimeout returns the write timeout duration configured for the client
 
 <a name="ClientIDCallback"></a>
-## type [ClientIDCallback](https://github.com/gojek/courier-go/blob/main/context.go#L9)
+## type [ClientIDCallback](https://github.com/gojek/courier-go/blob/main/context.go#L16)
 
 ClientIDCallback is a function that receives the client ID used for an operation.
 
@@ -1018,7 +1068,7 @@ const (
 ```
 
 <a name="Message"></a>
-## type [Message](https://github.com/gojek/courier-go/blob/main/message.go#L4-L12)
+## type [Message](https://github.com/gojek/courier-go/blob/main/message.go#L4-L19)
 
 Message represents the entity that is being relayed via the courier MQTT brokers from Publisher\(s\) to Subscriber\(s\).
 
@@ -1029,12 +1079,19 @@ type Message struct {
     Duplicate bool
     Retained  bool
     QoS       QOSLevel
+
+    // MQTT v5 only, empty when the connection uses MQTT v3.1.1 or the publisher did not set them.
+    // UserProperties keeps the last value for a repeated key.
+    UserProperties  map[string]string
+    ContentType     string
+    ResponseTopic   string
+    CorrelationData []byte
     // contains filtered or unexported fields
 }
 ```
 
 <a name="NewMessageWithDecoder"></a>
-### func [NewMessageWithDecoder](https://github.com/gojek/courier-go/blob/main/message.go#L15-L17)
+### func [NewMessageWithDecoder](https://github.com/gojek/courier-go/blob/main/message.go#L22-L24)
 
 ```go
 func NewMessageWithDecoder(payloadDecoder Decoder) *Message
@@ -1043,7 +1100,7 @@ func NewMessageWithDecoder(payloadDecoder Decoder) *Message
 NewMessageWithDecoder is a helper to create Message, ideally payloadDecoder should not be mutated once created.
 
 <a name="Message.DecodePayload"></a>
-### func \(\*Message\) [DecodePayload](https://github.com/gojek/courier-go/blob/main/message.go#L24)
+### func \(\*Message\) [DecodePayload](https://github.com/gojek/courier-go/blob/main/message.go#L31)
 
 ```go
 func (m *Message) DecodePayload(v interface{}) error

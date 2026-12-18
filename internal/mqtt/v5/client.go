@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/eclipse/paho.golang/autopaho"
+	"github.com/eclipse/paho.golang/packets"
 	"github.com/eclipse/paho.golang/paho"
 	"github.com/eclipse/paho.golang/paho/log"
 
@@ -86,6 +87,10 @@ type Options struct {
 	// AutoAckDisabled makes handlers acknowledge QoS 1 and 2 deliveries with Delivery.Ack.
 	// Withholding an acknowledgement delays later acknowledgements on that connection.
 	AutoAckDisabled bool
+
+	// WriteTimeout bounds each socket write on the broker connection.
+	// When zero, it defaults to min(5s, AckTimeout/2), or 5s without an AckTimeout.
+	WriteTimeout time.Duration
 
 	// LogLevel controls the Paho library logs, JSON on stdout. They are off by default.
 	LogLevel LogLevel
@@ -178,7 +183,10 @@ func (c *Client) PublishWithProperties(
 		return err
 	}
 
-	if resp != nil && resp.ReasonCode >= reasonFailure {
+	// Paho returns errors for rejected PUBACK/PUBREC packets, but treats a final
+	// PUBCOMP 0x92 as completion so a QoS 2 flow can recover from a session mismatch.
+	if resp != nil && resp.ReasonCode >= reasonFailure &&
+		(qos != 2 || resp.ReasonCode != packets.PubcompPacketIdentifierNotFound) {
 		return fmt.Errorf("courier: publish rejected, reason code 0x%x", resp.ReasonCode)
 	}
 

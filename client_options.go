@@ -189,13 +189,14 @@ func WithConnectTimeout(duration time.Duration) ClientOption {
 	})
 }
 
-// WithWriteTimeout limits how long the client will wait when trying to publish, subscribe or unsubscribe on topic
-// when a context deadline is not set while calling Publisher.Publish, Subscriber.Subscribe,
-// Subscriber.SubscribeMultiple or Unsubscriber.Unsubscribe.
-// Ignored for MQTTv5, where WithAckTimeout bounds the call instead.
+// WithWriteTimeout sets the socket write deadline. For MQTTv311 it also bounds the wait for
+// Publish, Subscribe, SubscribeMultiple, and Unsubscribe when the caller provides no context deadline.
+// For MQTTv5 it does not bound acknowledgement waits. If unset, the v5 socket deadline is 5s
+// or half a positive WithAckTimeout, whichever is shorter.
 func WithWriteTimeout(duration time.Duration) ClientOption {
 	return optionFunc(func(o *clientOptions) {
 		o.writeTimeout = duration
+		o.writeTimeoutSet = true
 	})
 }
 
@@ -257,8 +258,11 @@ func WithExponentialStartOptions(options ...StartOption) ClientOption {
 	})
 }
 
-// WithAckTimeout configures how long to wait for broker acknowledgments.
-// For MQTT v5, a caller's earlier context deadline takes precedence.
+// WithAckTimeout configures how long to wait for broker acknowledgements.
+// On MQTTv5 a positive duration caps publish and subscription protocol waits, including time spent waiting
+// for a reconnect, and a caller's earlier context deadline takes precedence. The separate PINGRESP deadline
+// starts after PINGREQ is sent and is the shorter of a positive duration and 10s, or 10s by default.
+// MQTTv311 monitors missing responses with a periodic watchdog.
 func WithAckTimeout(duration time.Duration) ClientOption {
 	return optionFunc(func(o *clientOptions) {
 		o.ackTimeout = duration
@@ -309,7 +313,7 @@ type clientOptions struct {
 
 	autoReconnect, maintainOrder, cleanSession,
 	multiConnectionMode, resumeSubscriptions,
-	poolEnabled bool
+	poolEnabled, writeTimeoutSet bool
 
 	connectTimeout, writeTimeout, keepAlive,
 	maxReconnectInterval, gracefulShutdownPeriod,

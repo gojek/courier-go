@@ -14,8 +14,8 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/suite"
 
-	mqtt "github.com/gojek/paho.mqtt.golang"
 	"github.com/gojek/courier-go/internal/mqtt/v4"
+	mqtt "github.com/gojek/paho.mqtt.golang"
 	"github.com/gojekfarm/xtools/generic"
 )
 

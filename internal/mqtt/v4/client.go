@@ -96,18 +96,25 @@ func New(opts Options) *Client {
 		SetAckTimeout(opts.AckTimeout)
 
 	publishTO := opts.PublishTimeout
+
 	if publishTO == nil {
 		publishTO = errPublishTimeout
 	}
+
 	subscribeTO := opts.SubscribeTimeout
+
 	if subscribeTO == nil {
 		subscribeTO = errSubscribeTimeout
 	}
+
 	subscribeMultiTO := opts.SubscribeMultiTimeout
+
 	if subscribeMultiTO == nil {
 		subscribeMultiTO = errSubscribeMultiTimeout
 	}
+
 	unsubscribeTO := opts.UnsubscribeTimeout
+
 	if unsubscribeTO == nil {
 		unsubscribeTO = errUnsubscribeTimeout
 	}

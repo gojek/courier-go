@@ -3,7 +3,7 @@
 # transport
 
 ```go
-import "github.com/gojek/courier-go/internal/transport"
+import "github.com/gojek/courier-go/internal/mqtt/transport"
 ```
 
 Package transport defines Courier's internal boundary with its MQTT drivers.
@@ -26,7 +26,7 @@ var ErrConnectTimeout = errors.New("MQTT connection readiness wait timed out")
 ```
 
 <a name="SubscriptionApplied"></a>
-## func [SubscriptionApplied](https://github.com/gojek/courier-go/blob/main/internal/transport/transport.go#L38)
+## func [SubscriptionApplied](https://github.com/gojek/courier-go/blob/main/internal/mqtt/transport/transport.go#L38)
 
 ```go
 func SubscriptionApplied(err error, topic string) bool
@@ -35,7 +35,7 @@ func SubscriptionApplied(err error, topic string) bool
 SubscriptionApplied reports whether the operation succeeded for a filter, even if other filters failed.
 
 <a name="Connection"></a>
-## type [Connection](https://github.com/gojek/courier-go/blob/main/internal/transport/transport.go#L14-L22)
+## type [Connection](https://github.com/gojek/courier-go/blob/main/internal/mqtt/transport/transport.go#L14-L22)
 
 Connection carries encoded packets. Courier owns the application codecs, middleware, and connection selection.
 
@@ -52,7 +52,7 @@ type Connection interface {
 ```
 
 <a name="Delivery"></a>
-## type [Delivery](https://github.com/gojek/courier-go/blob/main/internal/transport/transport.go#L25-L32)
+## type [Delivery](https://github.com/gojek/courier-go/blob/main/internal/mqtt/transport/transport.go#L25-L32)
 
 Delivery is the part of an incoming PUBLISH that Courier exposes to a handler.
 
@@ -68,7 +68,7 @@ type Delivery struct {
 ```
 
 <a name="MessageHandler"></a>
-## type [MessageHandler](https://github.com/gojek/courier-go/blob/main/internal/transport/transport.go#L35)
+## type [MessageHandler](https://github.com/gojek/courier-go/blob/main/internal/mqtt/transport/transport.go#L35)
 
 MessageHandler receives an incoming delivery on one connection.
 

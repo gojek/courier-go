@@ -705,13 +705,13 @@ func WithOnReconnect(handler OnReconnectHandler) ClientOption
 WithOnReconnect sets the OnReconnectHandler callback to be executed prior to the client attempting a reconnect to the MQTT broker.
 
 <a name="WithPahoLogLevel"></a>
-### func [WithPahoLogLevel](https://github.com/gojek/courier-go/blob/main/log.go#L13)
+### func [WithPahoLogLevel](https://github.com/gojek/courier-go/blob/main/log.go#L15)
 
 ```go
 func WithPahoLogLevel(level LogLevel) ClientOption
 ```
 
-WithPahoLogLevel sets the log level for the underlying Paho MQTT client.
+WithPahoLogLevel sets the log level for the underlying Paho MQTT client. Both protocols use JSON on stdout and are silent by default. MQTT v5 Paho exposes only debug and error loggers, so LogLevelWarn and LogLevelError are equivalent there.
 
 <a name="WithPassword"></a>
 ### func [WithPassword](https://github.com/gojek/courier-go/blob/main/client_options.go#L62)
@@ -937,7 +937,7 @@ type KeepAlive time.Duration
 ```
 
 <a name="LogLevel"></a>
-## type [LogLevel](https://github.com/gojek/courier-go/blob/main/log.go#L32)
+## type [LogLevel](https://github.com/gojek/courier-go/blob/main/log.go#L34)
 
 
 
@@ -957,7 +957,7 @@ const (
 ```
 
 <a name="ParseLogLevel"></a>
-### func [ParseLogLevel](https://github.com/gojek/courier-go/blob/main/log.go#L60)
+### func [ParseLogLevel](https://github.com/gojek/courier-go/blob/main/log.go#L62)
 
 ```go
 func ParseLogLevel(level string) LogLevel
@@ -966,7 +966,7 @@ func ParseLogLevel(level string) LogLevel
 ParseLogLevel parses a string and returns the corresponding LogLevel. If the input is unrecognised, LogLevelDefault is returned.
 
 <a name="Logger"></a>
-## type [Logger](https://github.com/gojek/courier-go/blob/main/log.go#L20-L23)
+## type [Logger](https://github.com/gojek/courier-go/blob/main/log.go#L22-L25)
 
 Logger is the interface that wraps the Info and Error methods.
 

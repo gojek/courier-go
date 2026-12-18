@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -45,8 +46,9 @@ type subscription struct {
 
 // Client implements Courier's MQTT v5 transport.
 type Client struct {
-	opts Options
-	errs log.Logger
+	opts  Options
+	debug log.Logger
+	errs  log.Logger
 
 	subOps chan struct{} // Serialises broker subscription changes and replay, not message delivery.
 
@@ -81,6 +83,9 @@ type Options struct {
 	// SessionExpiryInterval is how long the broker keeps the session after disconnect, 0 ends it on disconnect.
 	SessionExpiryInterval time.Duration
 
+	// LogLevel controls the Paho library logs, JSON on stdout. They are off by default.
+	LogLevel LogLevel
+
 	OnConnect        func()
 	OnConnectionLost func(error)
 	OnReconnecting   func()
@@ -88,9 +93,12 @@ type Options struct {
 
 // New creates an MQTT v5 client. It does not open a connection until Connect.
 func New(opts Options) *Client {
+	debug, errs := pahoLoggers(opts.LogLevel, opts.ClientID, os.Stdout)
+
 	return &Client{
 		opts:   opts,
-		errs:   log.NOOPLogger{},
+		debug:  debug,
+		errs:   errs,
 		subOps: make(chan struct{}, 1),
 		subs:   map[string]subscription{},
 	}
@@ -101,20 +109,19 @@ func (c *Client) IsConnected() bool { return c.up.Load() }
 
 // logResubscribeFailures reports a resubscribe the broker refused, naming each topic it refused.
 func logResubscribeFailures(errs log.Logger, subs []paho.SubscribeOptions, resp *paho.Suback, err error) {
-	if err != nil {
-		errs.Printf("courier: resubscribing to %d topic(s) failed, they receive nothing: %v", len(subs), err)
+	if resp == nil || len(resp.Reasons) != len(subs) {
+		if err != nil {
+			errs.Printf("courier: could not confirm resubscription to %d filter(s): %v", len(subs), err)
+		} else if resp != nil {
+			errs.Printf("courier: resubscribe returned %d reason codes for %d filters", len(resp.Reasons), len(subs))
+		}
 
-		return
-	}
-
-	if resp == nil {
 		return
 	}
 
 	for i, r := range resp.Reasons {
-		if r >= reasonFailure && i < len(subs) {
-			errs.Printf("courier: resubscribing to %q rejected, reason code 0x%x, it receives nothing",
-				subs[i].Topic, r)
+		if r >= reasonFailure {
+			errs.Printf("courier: resubscribing to %q rejected, reason code 0x%x", subs[i].Topic, r)
 		}
 	}
 }

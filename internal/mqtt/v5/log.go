@@ -8,8 +8,6 @@ import (
 
 	"github.com/eclipse/paho.golang/paho/log"
 	"log/slog"
-
-	mqtt "github.com/gojek/paho.mqtt.golang"
 )
 
 // LogLevel controls MQTT v5 Paho logging verbosity.
@@ -21,19 +19,6 @@ const (
 	LogLevelWarn
 	LogLevelError
 )
-
-func (l LogLevel) paho() mqtt.LogLevel {
-	switch l {
-	case LogLevelDebug:
-		return mqtt.LogLevelDebug
-	case LogLevelWarn:
-		return mqtt.LogLevelWarn
-	case LogLevelError:
-		return mqtt.LogLevelError
-	default:
-		return mqtt.LogLevelDefault
-	}
-}
 
 // slogPrinter adapts a slog.Logger to the paho.golang log.Logger interface.
 type slogPrinter struct {
@@ -52,7 +37,9 @@ func (s slogPrinter) Printf(format string, v ...interface{}) {
 // pahoLoggers returns the debug and error loggers for the v5 library.
 // The v5 library has no separate warning sink; Warn and Error both log errors only.
 func pahoLoggers(level LogLevel, clientID string, out io.Writer) (debug, errs log.Logger) {
-	if level.paho() == mqtt.LogLevelDefault {
+	switch level {
+	case LogLevelDebug, LogLevelWarn, LogLevelError:
+	default:
 		return log.NOOPLogger{}, log.NOOPLogger{}
 	}
 
@@ -60,7 +47,7 @@ func pahoLoggers(level LogLevel, clientID string, out io.Writer) (debug, errs lo
 		With(slog.String("clientID", clientID))
 	errs = slogPrinter{l: h, level: slog.LevelError}
 
-	if level.paho() == mqtt.LogLevelDebug {
+	if level == LogLevelDebug {
 		return slogPrinter{l: h, level: slog.LevelDebug}, errs
 	}
 

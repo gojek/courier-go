@@ -1,14 +1,9 @@
 package courier
 
 import (
-	"context"
-	"net/url"
 	"sort"
-	"strconv"
 
-	mqtt "github.com/gojek/paho.mqtt.golang"
-	"github.com/gojekfarm/xtools/generic/slice"
-	"github.com/gojekfarm/xtools/generic/xmap"
+	"slices"
 )
 
 // MQTTClientInfo contains information about the internal MQTT client
@@ -85,39 +80,20 @@ func (c *Client) readSubscriptionMeta() map[string]QOSLevel {
 
 func (c *Client) multiClientInfo() []MQTTClientInfo {
 	c.clientMu.RLock()
+	defer c.clientMu.RUnlock()
 
-	cls := xmap.Values(c.mqttClients)
-
-	if len(cls) == 0 {
-		c.clientMu.RUnlock()
-
+	if len(c.mqttClients) == 0 {
 		return nil
 	}
 
-	bCh := make(chan MQTTClientInfo, len(cls))
+	bl := make([]MQTTClientInfo, 0, len(c.mqttClients))
 
-	_ = c.execute(
-		context.Background(),
-		func(cc mqtt.Client) error { return nil },
-		execOptWithState(func(f func(mqtt.Client) error, is *internalState) error {
-			is.mu.Lock()
-			subs := is.subsCalled.Values()
-			is.mu.Unlock()
+	for _, s := range c.mqttClients {
+		s.mu.Lock()
+		subs := s.subsCalled.Values()
+		s.mu.Unlock()
 
-			bCh <- transformClientInfo(is.client, subs...)
-
-			return f(is.client)
-		}),
-	)
-
-	c.clientMu.RUnlock()
-
-	close(bCh)
-
-	bl := make([]MQTTClientInfo, 0, len(bCh))
-
-	for b := range bCh {
-		bl = append(bl, b)
+		bl = append(bl, transformClientInfo(s.client, subs...))
 	}
 
 	sort.Slice(bl, func(i, j int) bool { return bl[i].ClientID < bl[j].ClientID })
@@ -133,35 +109,14 @@ func (c *Client) singleClientInfo() []MQTTClientInfo {
 		return nil
 	}
 
-	var bi MQTTClientInfo
-
-	_ = c.execute(context.Background(), func(cc mqtt.Client) error {
-		bi = transformClientInfo(cc)
-
-		return nil
-	}, execAll)
-
-	return []MQTTClientInfo{bi}
+	return []MQTTClientInfo{transformClientInfo(c.mqttClient)}
 }
 
-func transformClientInfo(cc mqtt.Client, subscribedTopics ...string) MQTTClientInfo {
-	opts := cc.OptionsReader()
+func transformClientInfo(cc *brokerConnection, subscribedTopics ...string) MQTTClientInfo {
+	info := cc.info
+	info.Addresses = slices.Clone(info.Addresses)
+	info.Connected = cc.IsConnected()
+	info.Subscriptions = subscribedTopics
 
-	return MQTTClientInfo{
-		Addresses: slice.Map(opts.Servers(), func(u *url.URL) TCPAddress {
-			i, _ := strconv.Atoi(u.Port())
-
-			return TCPAddress{
-				Host: u.Hostname(),
-				Port: uint16(i),
-			}
-		}),
-		ClientID:      opts.ClientID(),
-		Username:      opts.Username(),
-		ResumeSubs:    opts.ResumeSubs(),
-		CleanSession:  opts.CleanSession(),
-		AutoReconnect: opts.AutoReconnect(),
-		Connected:     cc.IsConnectionOpen(),
-		Subscriptions: subscribedTopics,
-	}
+	return info
 }

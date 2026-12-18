@@ -5,25 +5,20 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
-	"os"
 	"sync"
 	"sync/atomic"
 	"time"
-
-	mqtt "github.com/gojek/paho.mqtt.golang"
 )
 
 // ErrClientNotInitialized is returned when the client is not initialized
 var ErrClientNotInitialized = errors.New("courier: client not initialized")
-
-var newClientFunc = defaultNewClientFunc()
 
 // Client allows to communicate with an MQTT broker
 type Client struct {
 	options *clientOptions
 
 	subscriptions  map[string]*subscriptionMeta
-	mqttClient     mqtt.Client
+	mqttClient     *brokerConnection
 	mqttClients    map[string]*internalState
 	orderedClients []*internalState
 
@@ -59,6 +54,10 @@ func NewClient(opts ...ClientOption) (*Client, error) {
 		return nil, fmt.Errorf("at least WithAddress or WithResolver ClientOption should be used")
 	}
 
+	if co.mqttVersion != MQTTv311 && co.mqttVersion != MQTTv5 {
+		return nil, fmt.Errorf("unsupported MQTT version: %d", co.mqttVersion)
+	}
+
 	if co.poolEnabled && co.multiConnectionMode {
 		return nil, fmt.Errorf("poolEnabled and multiConnectionMode cannot be used together")
 	}
@@ -80,7 +79,7 @@ func NewClient(opts ...ClientOption) (*Client, error) {
 		if co.poolEnabled {
 			c.initializeConnectionPool()
 		} else {
-			c.mqttClient = newClientFunc.Load().(func(*mqtt.ClientOptions) mqtt.Client)(toClientOptions(c, c.options, ""))
+			c.mqttClient = c.newMQTTClient(c.options, "")
 		}
 	}
 
@@ -96,8 +95,8 @@ func NewClient(opts ...ClientOption) (*Client, error) {
 func (c *Client) IsConnected() bool {
 	val := &atomic.Bool{}
 
-	return c.execute(context.Background(), func(cc mqtt.Client) error {
-		if cc.IsConnectionOpen() {
+	return c.execute(context.Background(), func(cc *brokerConnection) error {
+		if cc.IsConnected() {
 			val.CompareAndSwap(false, true)
 		}
 
@@ -136,8 +135,8 @@ func (c *Client) Run(ctx context.Context) error {
 }
 
 func (c *Client) stop() error {
-	err := c.execute(context.Background(), func(cc mqtt.Client) error {
-		cc.Disconnect(uint(c.options.gracefulShutdownPeriod / time.Millisecond))
+	err := c.execute(context.Background(), func(cc *brokerConnection) error {
+		cc.Disconnect(c.options.gracefulShutdownPeriod)
 
 		return nil
 	}, execAll)
@@ -167,35 +166,6 @@ func (c *Client) handleInfoEmitter() {
 	}
 }
 
-func (c *Client) handleToken(ctx context.Context, t mqtt.Token, timeoutErr error) error {
-	if err := c.waitForToken(ctx, t, timeoutErr); err != nil {
-		return err
-	}
-
-	if err := t.Error(); err != nil {
-		return err
-	}
-
-	return nil
-}
-
-func (c *Client) waitForToken(ctx context.Context, t mqtt.Token, timeoutErr error) error {
-	if _, ok := ctx.Deadline(); ok {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-t.Done():
-			return t.Error()
-		}
-	}
-
-	if !t.WaitTimeout(c.options.writeTimeout) {
-		return timeoutErr
-	}
-
-	return nil
-}
-
 func (c *Client) runResolver() error {
 	// try first connect attempt on start, then start a watcher on channel
 	select {
@@ -215,13 +185,10 @@ func (c *Client) runResolver() error {
 }
 
 func (c *Client) runConnect() error {
-	err := c.execute(context.Background(), func(cc mqtt.Client) error {
-		t := cc.Connect()
-		if !t.WaitTimeout(c.options.connectTimeout) {
-			return ErrConnectTimeout
-		}
+	ctx := context.Background()
 
-		return t.Error()
+	err := c.execute(ctx, func(cc *brokerConnection) error {
+		return cc.connect(ctx)
 	}, execAll)
 
 	if err != nil {
@@ -240,13 +207,13 @@ func (c *Client) attemptSingleConnection(addrs []TCPAddress) error {
 		return nil
 	}
 
-	cc := c.newClient(addrs, 0)
+	cc := c.newClient(addrs)
 	c.reloadClient(cc)
 
 	return c.resumeSubscriptions()
 }
 
-func (c *Client) removeStoredSubsCalled(cc mqtt.Client) {
+func (c *Client) removeStoredSubsCalled(cc *brokerConnection) {
 	c.clientMu.RLock()
 	defer c.clientMu.RUnlock()
 
@@ -257,137 +224,6 @@ func (c *Client) removeStoredSubsCalled(cc mqtt.Client) {
 			v.mu.Unlock()
 		}
 	}
-}
-
-func toClientOptions(c *Client, o *clientOptions, idSuffix string) *mqtt.ClientOptions {
-	opts := mqtt.NewClientOptions()
-
-	if hostname, err := os.Hostname(); o.clientID == "" && err == nil {
-		opts.SetClientID(fmt.Sprintf("%s%s", hostname, idSuffix))
-	} else {
-		opts.SetClientID(fmt.Sprintf("%s%s", o.clientID, idSuffix))
-	}
-
-	setCredentials(o, opts)
-
-	if o.connectRetryPolicy.enabled {
-		opts.SetConnectRetry(true)
-		opts.SetConnectRetryInterval(o.connectRetryPolicy.interval)
-	}
-
-	opts.AddBroker(formatAddressWithProtocol(o)).
-		SetResumeSubs(o.resumeSubscriptions).
-		SetTLSConfig(o.tlsConfig).
-		SetAutoReconnect(o.autoReconnect).
-		SetCleanSession(o.cleanSession).
-		SetOrderMatters(o.maintainOrder).
-		SetKeepAlive(o.keepAlive).
-		SetConnectTimeout(o.connectTimeout).
-		SetMaxReconnectInterval(o.maxReconnectInterval).
-		SetReconnectingHandler(reconnectHandler(c, o)).
-		SetConnectionLostHandler(connectionLostHandler(c, o)).
-		SetOnConnectHandler(onConnectHandler(c, o)).
-		SetWriteTimeout(o.writeTimeout).
-		SetLogLevel(o.pahoLogLevel).
-		SetAckTimeout(o.ackTimeout)
-
-	return opts
-}
-
-func setCredentials(o *clientOptions, opts *mqtt.ClientOptions) {
-	if o.credentialFetcher != nil {
-		refreshCredentialsWithFetcher(o, opts)
-
-		opts.SetCredentialsProvider(credentialsRefresher(o))
-
-		return
-	}
-
-	opts.SetUsername(o.username)
-	opts.SetPassword(o.password)
-}
-
-func credentialsRefresher(o *clientOptions) func() (string, string) {
-	return func() (string, string) {
-		ctx, cancel := context.WithTimeout(context.Background(), o.credentialFetchTimeout)
-		defer cancel()
-
-		c, err := o.credentialFetcher.Credentials(ctx)
-		if err != nil {
-			o.logger.Error(ctx, err, map[string]any{"message": "failed to fetch credentials"})
-
-			return "<unknown>", ""
-		}
-
-		return c.Username, c.Password
-	}
-}
-
-func refreshCredentialsWithFetcher(o *clientOptions, opts *mqtt.ClientOptions) {
-	ctx, cancel := context.WithTimeout(context.Background(), o.credentialFetchTimeout)
-	defer cancel()
-
-	c, err := o.credentialFetcher.Credentials(ctx)
-	if err != nil {
-		o.logger.Error(ctx, err, map[string]any{"message": "failed to fetch credentials"})
-
-		return
-	}
-
-	opts.SetUsername(c.Username)
-	opts.SetPassword(c.Password)
-}
-
-func formatAddressWithProtocol(opts *clientOptions) string {
-	if opts.tlsConfig != nil {
-		return fmt.Sprintf("tls://%s", opts.brokerAddress)
-	}
-
-	return fmt.Sprintf("tcp://%s", opts.brokerAddress)
-}
-
-func reconnectHandler(client PubSub, o *clientOptions) mqtt.ReconnectHandler {
-	return func(_ mqtt.Client, opts *mqtt.ClientOptions) {
-		if o.logger != nil {
-			o.logger.Info(context.Background(), "reconnecting", map[string]any{"client_id": opts.ClientID})
-		}
-
-		if o.onReconnectHandler != nil {
-			o.onReconnectHandler(client)
-		}
-	}
-}
-
-func connectionLostHandler(c *Client, o *clientOptions) mqtt.ConnectionLostHandler {
-	return func(cc mqtt.Client, err error) {
-		if o.logger != nil {
-			o.logger.Error(context.Background(), err, map[string]any{
-				"message":   "connection lost",
-				"client_id": clientIDMapper(cc),
-			})
-		}
-
-		c.removeStoredSubsCalled(cc)
-
-		if o.onConnectionLostHandler != nil {
-			o.onConnectionLostHandler(err)
-		}
-	}
-}
-
-func onConnectHandler(client PubSub, o *clientOptions) mqtt.OnConnectHandler {
-	return func(_ mqtt.Client) {
-		if o.onConnectHandler != nil {
-			o.onConnectHandler(client)
-		}
-	}
-}
-
-func defaultNewClientFunc() *atomic.Value {
-	v := &atomic.Value{}
-	v.Store(mqtt.NewClient)
-
-	return v
 }
 
 // KeepAlive returns the keep alive duration configured for the client

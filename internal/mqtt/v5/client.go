@@ -1,0 +1,267 @@
+// Package mqttv5 implements Courier's MQTT v5 transport on top of Eclipse Paho.
+package mqttv5
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"net/url"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/eclipse/paho.golang/autopaho"
+	"github.com/eclipse/paho.golang/paho"
+	"github.com/eclipse/paho.golang/paho/log"
+
+	"github.com/gojek/courier-go/internal/mqtt/transport"
+)
+
+const (
+	defaultOpTimeout = 30 * time.Second
+	// defaultMaxReconnectInterval matches the v3 client's default.
+	defaultMaxReconnectInterval = 10 * time.Minute
+	// MQTT v5 reason codes at or above this value are failures.
+	reasonFailure = 0x80
+	// defaultConnectRetryInterval matches the v3 client's default.
+	defaultConnectRetryInterval = 30 * time.Second
+	// stableConnection is how long a connection must hold for the next loss to count as a fresh one.
+	stableConnection = 3 * time.Second
+)
+
+// ErrNotStarted is returned when an operation needs a connection manager and none is running.
+var ErrNotStarted = errors.New("courier: mqtt v5 client not connected")
+
+// nowFunc is swapped in tests.
+var nowFunc = time.Now
+
+type subscription struct {
+	qos              byte
+	cb               transport.MessageHandler
+	confirmedSession uint64
+}
+
+// Client implements Courier's MQTT v5 transport.
+type Client struct {
+	opts Options
+	errs log.Logger
+
+	subOps chan struct{} // Serialises broker subscription changes and replay, not message delivery.
+
+	mu         sync.Mutex
+	manager    *connectionManager
+	subs       map[string]subscription
+	connection uint64 // Increments on each successful connection.
+	session    uint64 // Increments only when the broker starts a new session.
+
+	up     atomic.Bool
+	closed bool // Protected by mu.
+}
+
+// Options configures an MQTT v5 connection.
+type Options struct {
+	Server               *url.URL
+	ClientID             string
+	Username             string
+	Password             string
+	CredentialsProvider  func() (string, string)
+	TLSConfig            *tls.Config
+	KeepAlive            time.Duration
+	ConnectTimeout       time.Duration
+	AckTimeout           time.Duration
+	ConnectRetry         bool
+	ConnectRetryInterval time.Duration
+	AutoReconnect        bool
+	MaxReconnectInterval time.Duration
+
+	// CleanStart clears any existing session on the first connection.
+	CleanStart bool
+	// SessionExpiryInterval is how long the broker keeps the session after disconnect, 0 ends it on disconnect.
+	SessionExpiryInterval time.Duration
+
+	OnConnect        func()
+	OnConnectionLost func(error)
+	OnReconnecting   func()
+}
+
+// New creates an MQTT v5 client. It does not open a connection until Connect.
+func New(opts Options) *Client {
+	return &Client{
+		opts:   opts,
+		errs:   log.NOOPLogger{},
+		subOps: make(chan struct{}, 1),
+		subs:   map[string]subscription{},
+	}
+}
+
+// IsConnected reports whether the connection to the broker is up.
+func (c *Client) IsConnected() bool { return c.up.Load() }
+
+// logResubscribeFailures reports a resubscribe the broker refused, naming each topic it refused.
+func logResubscribeFailures(errs log.Logger, subs []paho.SubscribeOptions, resp *paho.Suback, err error) {
+	if err != nil {
+		errs.Printf("courier: resubscribing to %d topic(s) failed, they receive nothing: %v", len(subs), err)
+
+		return
+	}
+
+	if resp == nil {
+		return
+	}
+
+	for i, r := range resp.Reasons {
+		if r >= reasonFailure && i < len(subs) {
+			errs.Printf("courier: resubscribing to %q rejected, reason code 0x%x, it receives nothing",
+				subs[i].Topic, r)
+		}
+	}
+}
+
+// Publish publishes a message.
+func (c *Client) Publish(ctx context.Context, topic string, qos byte, retained bool, payload []byte) error {
+	cm, err := c.getConnectionManager(ctx)
+	if err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, c.opTimeout())
+	defer cancel()
+
+	p := &paho.Publish{Topic: topic, QoS: qos, Retain: retained, Payload: payload}
+	resp, err := cm.Publish(ctx, p)
+
+	// Only wait and retry when Paho did not send the packet because the connection was down.
+	if errors.Is(err, autopaho.ConnectionDownError) && c.opts.AutoReconnect {
+		if awaitErr := cm.AwaitConnection(ctx); awaitErr != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+
+			return err
+		}
+
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+
+		resp, err = cm.Publish(ctx, p)
+	}
+
+	if err != nil {
+		return err
+	}
+
+	if resp != nil && resp.ReasonCode >= reasonFailure {
+		return fmt.Errorf("courier: publish rejected, reason code 0x%x", resp.ReasonCode)
+	}
+
+	return nil
+}
+
+// route delivers a received message to the handlers whose filter matches it.
+// Copy the handlers first so they can change subscriptions without holding c.mu.
+func (c *Client) route(m *connectionManager, pr paho.PublishReceived) (bool, error) {
+	c.mu.Lock()
+	if c.manager != m || c.closed {
+		c.mu.Unlock()
+
+		return false, nil
+	}
+
+	var handlers []transport.MessageHandler
+
+	for filter, s := range c.subs {
+		if topicMatches(filter, pr.Packet.Topic) {
+			handlers = append(handlers, s.cb)
+		}
+	}
+	c.mu.Unlock()
+
+	if len(handlers) == 0 {
+		// paho acks it anyway, so the broker drops it, and withholding the ack would stall every
+		// later one behind it in paho's in-order tracker.
+		c.errs.Printf("courier: no handler for a message on %q, it was dropped", pr.Packet.Topic)
+
+		return false, nil
+	}
+
+	delivery := transport.Delivery{
+		Topic:     pr.Packet.Topic,
+		Payload:   pr.Packet.Payload,
+		PacketID:  pr.Packet.PacketID,
+		QoS:       pr.Packet.QoS,
+		Duplicate: pr.Packet.Duplicate(),
+		Retained:  pr.Packet.Retain,
+	}
+
+	for _, h := range handlers {
+		h(delivery)
+	}
+
+	return true, nil
+}
+
+// topicMatches reports whether an MQTT topic filter matches a topic name.
+func topicMatches(filter, topic string) bool {
+	if share, ok := strings.CutPrefix(filter, "$share/"); ok {
+		_, filter, _ = strings.Cut(share, "/")
+	}
+
+	if strings.HasPrefix(topic, "$") && !strings.HasPrefix(filter, "$") {
+		return false // A leading wildcard does not match MQTT system topics.
+	}
+
+	for {
+		part, rest, more := strings.Cut(filter, "/")
+		level, tail, hasTail := strings.Cut(topic, "/")
+
+		if part == "#" {
+			return !more
+		}
+
+		if part != "+" && part != level {
+			return false
+		}
+
+		if !more || !hasTail {
+			return more == hasTail || (more && rest == "#")
+		}
+
+		filter, topic = rest, tail
+	}
+}
+
+func (c *Client) getConnectionManager(ctx context.Context) (*autopaho.ConnectionManager, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.closed || c.manager == nil || c.manager.ctx.Err() != nil {
+		return nil, ErrNotStarted
+	}
+
+	return c.manager.cm, nil
+}
+
+func (c *Client) opTimeout() time.Duration {
+	if c.opts.AckTimeout > 0 {
+		return c.opts.AckTimeout
+	}
+
+	return defaultOpTimeout
+}
+
+func firstFailure(op string, reasons []byte) error {
+	for _, r := range reasons {
+		if r >= reasonFailure {
+			return fmt.Errorf("courier: %s rejected, reason code 0x%x", op, r)
+		}
+	}
+
+	return nil
+}

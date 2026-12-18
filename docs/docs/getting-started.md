@@ -20,6 +20,23 @@ MQTT has 3 built-in QoS levels for Reliable Message Delivery:
 - QoS 1(At least once) - the message is re-tried by the sender multiple times until acknowledgement is received (acknowledged delivery).
 - QoS 2(Exactly once) - the sender and receiver engage in a two-level handshake to ensure only one copy of the message is received (assured delivery).
 
+### MQTT version
+
+The client connects with MQTT v3.1.1 by default. To use MQTT v5, opt in with `WithMQTTVersion`:
+
+```go
+c, err := courier.NewClient(
+	courier.WithAddress("localhost", 1883),
+	courier.WithMQTTVersion(courier.MQTTv5),
+)
+```
+
+MQTT v5 sessions are configured with `WithCleanStart` and `WithSessionExpiryInterval` (`WithCleanSession` applies to v3.1.1 only). `CleanStart` defaults to `true`; to resume a persistent session set `WithCleanStart(false)` and a positive `WithSessionExpiryInterval`. With an address-based client, call `Subscribe` before `Start` to receive messages already queued for the session. Pending filters are sent after connection, even if the session resumes. `Start` waits for CONNACK; the `WithOnConnect` hook runs after the subscription restore attempt.
+
+For an address-based MQTT v5 client, `Start` returns the initial connection error by default. You can call `Start` again on the same client. Set `ConnectRetryInterval` to retry the initial connection in the background, even if `Start` returns `ErrConnectTimeout`. Call `Stop` to end those retries. `WithAutoReconnect` controls what happens after an established connection drops.
+
+On MQTT v5, publish and subscription operations use the caller's context. `WithAckTimeout` bounds the broker acknowledgment wait, and an earlier caller deadline takes precedence. Canceling a wait does not undo a packet the broker has already received.
+
 ### Usage
 
 ```bash

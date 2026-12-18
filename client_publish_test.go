@@ -15,7 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 
-	mqtt "github.com/gojek/paho.mqtt.golang"
+	"github.com/gojek/courier-go/internal/mqtt/v4"
 	"github.com/gojekfarm/xtools/generic/slice"
 )
 
@@ -176,7 +176,7 @@ func (s *ClientPublishSuite) TestPublish() {
 			}
 
 			mc := newMockClient(s.T())
-			c.mqttClient = mc
+			mc.useIn(c)
 			tk := t.pahoMock(&mc.Mock, t.payload)
 
 			ctx := context.Background()
@@ -236,7 +236,7 @@ func (s *ClientPublishSuite) TestPublishWithMultiConnectionMode() {
 	var mcks []any
 	idCh := make(chan int, 7)
 
-	clients := map[string]mqtt.Client{}
+	clients := map[string]*brokerConnection{}
 
 	for i := 0; i < 3; i++ {
 		mc := newMockClient(s.T())
@@ -261,7 +261,9 @@ func (s *ClientPublishSuite) TestPublishWithMultiConnectionMode() {
 		tba := testBrokerAddress
 		tba.Port = uint16(1883 + i)
 
-		clients[fmt.Sprintf("%s-%d", tba.String(), ii)] = mc
+		clients[fmt.Sprintf("%s-%d", tba.String(), ii)] = &brokerConnection{
+			Connection: mqttv4.WrapPaho(mc, c.options.connectTimeout, c.options.writeTimeout),
+		}
 
 		mcks = append(mcks, mc, mt)
 	}
@@ -304,7 +306,7 @@ func (s *ClientPublishSuite) TestPublishMiddleware() {
 
 	mc := &mockClient{}
 	mc.Test(s.T())
-	c.mqttClient = mc
+	mc.useIn(c)
 
 	t := &mockToken{}
 	t.On("WaitTimeout", mock.Anything).Return(true)

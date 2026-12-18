@@ -19,3 +19,33 @@ func WithCredentialFetcher(fetcher CredentialFetcher) ClientOption {
 		o.credentialFetcher = fetcher
 	})
 }
+
+func credentialsRefresher(o *clientOptions) func() (string, string) {
+	return func() (string, string) {
+		ctx, cancel := context.WithTimeout(context.Background(), o.credentialFetchTimeout)
+		defer cancel()
+
+		c, err := o.credentialFetcher.Credentials(ctx)
+		if err != nil {
+			o.logger.Error(ctx, err, map[string]any{"message": "failed to fetch credentials"})
+
+			return "<unknown>", ""
+		}
+
+		return c.Username, c.Password
+	}
+}
+
+func initialCredentials(o *clientOptions) (string, string) {
+	ctx, cancel := context.WithTimeout(context.Background(), o.credentialFetchTimeout)
+	defer cancel()
+
+	c, err := o.credentialFetcher.Credentials(ctx)
+	if err != nil {
+		o.logger.Error(ctx, err, map[string]any{"message": "failed to fetch credentials"})
+
+		return "", ""
+	}
+
+	return c.Username, c.Password
+}

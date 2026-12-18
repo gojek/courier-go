@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 
+	"github.com/gojek/courier-go/internal/mqtt/v4"
 	mqtt "github.com/gojek/paho.mqtt.golang"
 )
 
@@ -79,11 +80,11 @@ func TestPoolSize(t *testing.T) {
 			mockClient.On("Connect").Return(mockToken)
 			mockClient.On("Disconnect", mock.Anything)
 
-			originalFunc := newClientFunc.Load()
-			newClientFunc.Store(func(opts *mqtt.ClientOptions) mqtt.Client {
+			originalFunc := mqttv4.NewClientFunc.Load()
+			mqttv4.NewClientFunc.Store(func(opts *mqtt.ClientOptions) mqtt.Client {
 				return mockClient
 			})
-			defer newClientFunc.Store(originalFunc)
+			defer mqttv4.NewClientFunc.Store(originalFunc)
 
 			client, err := NewClient(
 				WithAddress("localhost", 1883),
@@ -160,13 +161,13 @@ func TestPoolPublish(t *testing.T) {
 			}
 
 			clientIndex := 0
-			originalFunc := newClientFunc.Load()
-			newClientFunc.Store(func(opts *mqtt.ClientOptions) mqtt.Client {
+			originalFunc := mqttv4.NewClientFunc.Load()
+			mqttv4.NewClientFunc.Store(func(opts *mqtt.ClientOptions) mqtt.Client {
 				client := mockClients[clientIndex%tt.poolSize]
 				clientIndex++
 				return client
 			})
-			defer newClientFunc.Store(originalFunc)
+			defer mqttv4.NewClientFunc.Store(originalFunc)
 
 			client, err := NewClient(
 				WithAddress("localhost", 1883),
@@ -222,13 +223,13 @@ func TestPoolSubscribe(t *testing.T) {
 	}
 
 	clientIndex := 0
-	originalFunc := newClientFunc.Load()
-	newClientFunc.Store(func(opts *mqtt.ClientOptions) mqtt.Client {
+	originalFunc := mqttv4.NewClientFunc.Load()
+	mqttv4.NewClientFunc.Store(func(opts *mqtt.ClientOptions) mqtt.Client {
 		client := mockClients[clientIndex%poolSize]
 		clientIndex++
 		return client
 	})
-	defer newClientFunc.Store(originalFunc)
+	defer mqttv4.NewClientFunc.Store(originalFunc)
 
 	client, err := NewClient(
 		WithAddress("localhost", 1883),

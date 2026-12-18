@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/eclipse/paho.golang/packets"
 	"github.com/eclipse/paho.golang/paho"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -469,4 +470,201 @@ func TestV5_ResumedSessionDeliversQueuedMessage(t *testing.T) {
 	assert.Equal(t, []byte("queued-while-offline"), recv(t, got, "queued delivery").Payload)
 	require.NoError(t, pub.Publish(ctx, newTopic, 1, false, []byte("new-filter")))
 	assert.Equal(t, []byte("new-filter"), recv(t, got, "delivery for the new filter").Payload)
+}
+
+// manualAckPipe connects a paho client over an in-memory pipe, so a test can send PUBLISH packets
+// and observe the PUBACKs the client returns.
+type manualAckPipe struct {
+	cli     *paho.Client
+	pubacks chan uint16
+	closed  chan struct{}
+	server  net.Conn
+}
+
+func newManualAckPipe(t *testing.T, c *Client, publishes ...*packets.Publish) *manualAckPipe {
+	t.Helper()
+
+	clientConn, serverConn := net.Pipe()
+	t.Cleanup(func() { _ = clientConn.Close() })
+	t.Cleanup(func() { _ = serverConn.Close() })
+
+	p := &manualAckPipe{
+		pubacks: make(chan uint16, 4),
+		closed:  make(chan struct{}),
+		server:  serverConn,
+	}
+
+	p.cli = paho.NewClient(paho.ClientConfig{
+		Conn:                       clientConn,
+		EnableManualAcknowledgment: true,
+		SendAcksInterval:           10 * time.Millisecond,
+		OnPublishReceived: []func(paho.PublishReceived) (bool, error){
+			func(pr paho.PublishReceived) (bool, error) { return c.route(nil, pr) },
+		},
+	})
+
+	go func() {
+		defer close(p.closed)
+
+		pkt, err := packets.ReadPacket(serverConn)
+		if err != nil || pkt.Type != packets.CONNECT {
+			return
+		}
+
+		_, _ = (&packets.Connack{Properties: &packets.Properties{}}).WriteTo(serverConn)
+
+		for _, pub := range publishes {
+			_, _ = pub.WriteTo(serverConn)
+		}
+
+		for {
+			pkt, err := packets.ReadPacket(serverConn)
+			if err != nil {
+				return
+			}
+
+			if pkt.Type == packets.PUBACK {
+				p.pubacks <- pkt.Content.(*packets.Puback).PacketID
+			}
+		}
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	_, err := p.cli.Connect(ctx, &paho.Connect{ClientID: t.Name(), KeepAlive: 60})
+	require.NoError(t, err)
+
+	return p
+}
+
+func (p *manualAckPipe) close() {
+	_ = p.cli.Disconnect(&paho.Disconnect{ReasonCode: 0})
+	<-p.cli.Done()
+	_ = p.server.Close()
+	<-p.closed
+}
+
+func TestV5_ManualAck(t *testing.T) {
+	c := New(Options{AutoAckDisabled: true})
+	assert.True(t, c.config(&connectionManager{}).EnableManualAcknowledgment)
+	assert.False(t, New(Options{}).config(&connectionManager{}).EnableManualAcknowledgment)
+
+	// without a live connection Ack must not panic
+	require.NoError(t, c.Subscribe(context.Background(), "t", 1, func(d transport.Delivery) { d.Ack() }))
+	handled, err := c.route(nil, paho.PublishReceived{Packet: &paho.Publish{Topic: "t", QoS: 1}})
+	assert.NoError(t, err)
+	assert.True(t, handled)
+}
+
+func TestV5_ManualAckEdgeCases(t *testing.T) {
+	t.Run("auto-ack enabled leaves Delivery.Ack unset", func(t *testing.T) {
+		c := New(Options{})
+		p := &capturePrinter{}
+		c.errs = p
+
+		var got transport.Delivery
+
+		require.NoError(t, c.Subscribe(context.Background(), "t", 1, func(d transport.Delivery) { got = d }))
+
+		handled, err := c.route(nil, paho.PublishReceived{
+			Client: paho.NewClient(paho.ClientConfig{}),
+			Packet: &paho.Publish{Topic: "t", QoS: 1, PacketID: 1},
+		})
+		require.NoError(t, err)
+		assert.True(t, handled)
+		assert.Nil(t, got.Ack)
+		assert.Empty(t, p.snapshot())
+	})
+
+	t.Run("QoS 0 has no acknowledgement", func(t *testing.T) {
+		c := New(Options{AutoAckDisabled: true})
+
+		var got transport.Delivery
+
+		require.NoError(t, c.Subscribe(context.Background(), "t", 0, func(d transport.Delivery) { got = d }))
+
+		_, err := c.route(nil, paho.PublishReceived{Packet: &paho.Publish{Topic: "t"}})
+		require.NoError(t, err)
+		assert.Nil(t, got.Ack)
+	})
+
+	t.Run("unmatched QoS 1 message does not stall subsequent manual acks and double Ack is idempotent", func(t *testing.T) {
+		c := New(Options{AutoAckDisabled: true})
+		errLogs := &capturePrinter{}
+		c.errs = errLogs
+
+		received := make(chan transport.Delivery, 2)
+		require.NoError(t, c.Subscribe(context.Background(), "handled/topic", 1,
+			func(d transport.Delivery) { received <- d }))
+
+		p := newManualAckPipe(t, c,
+			&packets.Publish{Topic: "unmatched/topic", QoS: 1, PacketID: 1, Payload: []byte("drop")},
+			&packets.Publish{Topic: "handled/topic", QoS: 1, PacketID: 2, Payload: []byte("ok")},
+		)
+
+		msg := recv(t, received, "the handled delivery")
+		require.NotNil(t, msg.Ack)
+
+		// Calling Ack twice must be idempotent and not log any duplicate-ack error.
+		msg.Ack()
+		msg.Ack()
+
+		gotIDs := make([]uint16, 0, 2)
+		for len(gotIDs) < 2 {
+			select {
+			case id := <-p.pubacks:
+				gotIDs = append(gotIDs, id)
+			case <-time.After(2 * time.Second):
+				t.Fatalf("timed out waiting for PUBACKs, got %v", gotIDs)
+			}
+		}
+
+		assert.Equal(t, []uint16{1, 2}, gotIDs, "both unmatched and handled messages must be acknowledged in order")
+
+		// A late Ack after the connection closed must be ignored without panicking or logging an error.
+		p.close()
+		c.ack(p.cli, &paho.Publish{Topic: "handled/topic", QoS: 1, PacketID: 2})
+
+		// Only the dropped-message log should be present, no ack failure logs.
+		logs := errLogs.snapshot()
+		require.Len(t, logs, 1)
+		assert.Contains(t, logs[0], "unmatched/topic")
+	})
+
+	t.Run("overlapping filters require all matched handlers to Ack before sending PUBACK", func(t *testing.T) {
+		c := New(Options{AutoAckDisabled: true})
+		errLogs := &capturePrinter{}
+		c.errs = errLogs
+
+		received := make(chan transport.Delivery, 2)
+		handler := func(d transport.Delivery) { received <- d }
+
+		require.NoError(t, c.Subscribe(context.Background(), "devices/+/status", 1, handler))
+		require.NoError(t, c.Subscribe(context.Background(), "devices/#", 1, handler))
+
+		p := newManualAckPipe(t, c, &packets.Publish{Topic: "devices/1/status", QoS: 1, PacketID: 7, Payload: []byte("up")})
+
+		msg1 := recv(t, received, "the first handler delivery")
+		msg2 := recv(t, received, "the second handler delivery")
+
+		// Acking only the first handler (even twice) must not send PUBACK yet.
+		msg1.Ack()
+		msg1.Ack()
+
+		select {
+		case id := <-p.pubacks:
+			t.Fatalf("unexpected early PUBACK for packet %d before second handler acked", id)
+		case <-time.After(100 * time.Millisecond):
+		}
+
+		// Once the second handler also acks, PUBACK must be sent once.
+		msg2.Ack()
+		msg2.Ack()
+
+		assert.Equal(t, uint16(7), recv(t, p.pubacks, "PUBACK after both handlers acked"))
+
+		p.close()
+		assert.Empty(t, errLogs.snapshot())
+	})
 }

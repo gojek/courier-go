@@ -145,8 +145,8 @@ func callbackWrapper(c *Client, clientID string, callback MessageHandler) transp
 	return func(m transport.Delivery) {
 		ctx := withClientID(context.Background(), clientID)
 
-		msg := NewMessageWithDecoder(
-			c.options.newDecoder(ctx, bytes.NewReader(m.Payload)),
+		msg := NewMessageWithDecoderAndAck(
+			c.options.newDecoder(ctx, bytes.NewReader(m.Payload)), m.Ack,
 		)
 		msg.ID = int(m.PacketID)
 		msg.Topic = m.Topic

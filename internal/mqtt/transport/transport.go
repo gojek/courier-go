@@ -46,6 +46,10 @@ type Delivery struct {
 	Retained  bool
 	// Properties is nil unless the connection is MQTT v5 and the publisher sent any.
 	Properties *Properties
+	// Ack acknowledges this delivery. It is set only for QoS 1 and 2 deliveries on a connection with manual
+	// acknowledgement enabled, and is safe to call more than once. Every handler that received the delivery
+	// must call it before the packet is acknowledged to the broker.
+	Ack func()
 }
 
 // MessageHandler receives an incoming delivery on one connection.

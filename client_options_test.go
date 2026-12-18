@@ -288,6 +288,16 @@ func TestWithMQTTVersion(t *testing.T) {
 	assert.Error(t, err)
 }
 
+func TestWithAutoAckDisabled(t *testing.T) {
+	c, err := NewClient(WithAddress("127.0.0.1", 1883), WithMQTTVersion(MQTTv5))
+	assert.NoError(t, err)
+	assert.False(t, c.options.autoAckDisabled)
+
+	c, err = NewClient(WithAddress("127.0.0.1", 1883), WithMQTTVersion(MQTTv5), WithAutoAckDisabled(true))
+	assert.NoError(t, err)
+	assert.True(t, c.options.autoAckDisabled)
+}
+
 func TestWithSessionOptions(t *testing.T) {
 	c, err := NewClient(WithAddress("127.0.0.1", 1883), WithMQTTVersion(MQTTv5),
 		WithCleanSession(true), WithCleanStart(false), WithSessionExpiryInterval(90*time.Second))

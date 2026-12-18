@@ -83,6 +83,10 @@ type Options struct {
 	// SessionExpiryInterval is how long the broker keeps the session after disconnect, 0 ends it on disconnect.
 	SessionExpiryInterval time.Duration
 
+	// AutoAckDisabled makes handlers acknowledge QoS 1 and 2 deliveries with Delivery.Ack.
+	// Withholding an acknowledgement delays later acknowledgements on that connection.
+	AutoAckDisabled bool
+
 	// LogLevel controls the Paho library logs, JSON on stdout. They are off by default.
 	LogLevel LogLevel
 
@@ -200,10 +204,16 @@ func (c *Client) route(m *connectionManager, pr paho.PublishReceived) (bool, err
 	}
 	c.mu.Unlock()
 
+	manual := c.opts.AutoAckDisabled && pr.Packet.QoS > 0
+
 	if len(handlers) == 0 {
-		// paho acks it anyway, so the broker drops it, and withholding the ack would stall every
-		// later one behind it in paho's in-order tracker.
 		c.errs.Printf("courier: no handler for a message on %q, it was dropped", pr.Packet.Topic)
+
+		// With manual acknowledgement paho adds the packet to its in-order tracker before invoking handlers.
+		// Ack it here so a dropped message cannot stall every later ack behind it. Otherwise paho acks it anyway.
+		if manual {
+			c.ack(pr.Client, pr.Packet)
+		}
 
 		return false, nil
 	}
@@ -218,11 +228,49 @@ func (c *Client) route(m *connectionManager, pr paho.PublishReceived) (bool, err
 		Properties: deliveryProperties(pr.Packet.Properties),
 	}
 
+	var remaining *atomic.Int32
+	if manual {
+		remaining = &atomic.Int32{}
+		remaining.Store(int32(len(handlers)))
+	}
+
 	for _, h := range handlers {
-		h(delivery)
+		d := delivery
+
+		if remaining != nil {
+			var once sync.Once
+
+			d.Ack = func() {
+				once.Do(func() {
+					if remaining.Add(-1) == 0 {
+						c.ack(pr.Client, pr.Packet)
+					}
+				})
+			}
+		}
+
+		h(d)
 	}
 
 	return true, nil
+}
+
+// ack acknowledges a message on the connection that received it, in receipt order.
+// Late calls after that connection has closed are ignored so they cannot affect a later connection.
+func (c *Client) ack(cli *paho.Client, p *paho.Publish) {
+	if cli == nil {
+		return
+	}
+
+	select {
+	case <-cli.Done():
+		return
+	default:
+	}
+
+	if err := cli.Ack(p); err != nil {
+		c.errs.Printf("courier: acknowledging message on %q failed: %v", p.Topic, err)
+	}
 }
 
 // topicMatches reports whether an MQTT topic filter matches a topic name.

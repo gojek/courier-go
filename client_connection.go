@@ -83,6 +83,7 @@ func (c *Client) newMQTTClient(o *clientOptions, idSuffix string) *brokerConnect
 			MaxReconnectInterval:  o.maxReconnectInterval,
 			CleanStart:            o.cleanStart,
 			SessionExpiryInterval: o.sessionExpiryInterval,
+			AutoAckDisabled:       o.autoAckDisabled,
 			LogLevel:              v5LogLevel(o.pahoLogLevel),
 			OnConnect:             c.onConnect,
 			OnConnectionLost:      func(err error) { c.onConnectionLost(cc, err) },

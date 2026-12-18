@@ -28,7 +28,7 @@ var ErrConnectTimeout = errors.New("MQTT connection readiness wait timed out")
 ```
 
 <a name="SubscriptionApplied"></a>
-## func [SubscriptionApplied](https://github.com/gojek/courier-go/blob/main/internal/mqtt/transport/transport.go#L55)
+## func [SubscriptionApplied](https://github.com/gojek/courier-go/blob/main/internal/mqtt/transport/transport.go#L59)
 
 ```go
 func SubscriptionApplied(err error, topic string) bool
@@ -54,7 +54,7 @@ type Connection interface {
 ```
 
 <a name="Delivery"></a>
-## type [Delivery](https://github.com/gojek/courier-go/blob/main/internal/mqtt/transport/transport.go#L40-L49)
+## type [Delivery](https://github.com/gojek/courier-go/blob/main/internal/mqtt/transport/transport.go#L40-L53)
 
 Delivery is the part of an incoming PUBLISH that Courier exposes to a handler.
 
@@ -68,11 +68,15 @@ type Delivery struct {
     Retained  bool
     // Properties is nil unless the connection is MQTT v5 and the publisher sent any.
     Properties *Properties
+    // Ack acknowledges this delivery. It is set only for QoS 1 and 2 deliveries on a connection with manual
+    // acknowledgement enabled, and is safe to call more than once. Every handler that received the delivery
+    // must call it before the packet is acknowledged to the broker.
+    Ack func()
 }
 ```
 
 <a name="MessageHandler"></a>
-## type [MessageHandler](https://github.com/gojek/courier-go/blob/main/internal/mqtt/transport/transport.go#L52)
+## type [MessageHandler](https://github.com/gojek/courier-go/blob/main/internal/mqtt/transport/transport.go#L56)
 
 MessageHandler receives an incoming delivery on one connection.
 

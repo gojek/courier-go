@@ -153,8 +153,9 @@ func (c *Client) config(m *connectionManager) autopaho.ClientConfig {
 			}
 		},
 		ClientConfig: paho.ClientConfig{
-			ClientID:      o.ClientID,
-			PacketTimeout: o.AckTimeout,
+			ClientID:                   o.ClientID,
+			PacketTimeout:              o.AckTimeout,
+			EnableManualAcknowledgment: o.AutoAckDisabled,
 			OnPublishReceived: []func(paho.PublishReceived) (bool, error){
 				func(pr paho.PublishReceived) (bool, error) { return c.route(m, pr) },
 			},

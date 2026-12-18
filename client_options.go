@@ -34,6 +34,13 @@ func WithMQTTVersion(version MQTTVersion) ClientOption {
 	})
 }
 
+// WithAutoAckDisabled makes handlers responsible for acknowledging MQTT v5 QoS 1 and 2 deliveries.
+// Keep handlers short and call Message.Ack after processing. Withholding an acknowledgement delays later
+// acknowledgements on that connection. QoS 0 has no acknowledgement, and this option is ignored for MQTTv311.
+func WithAutoAckDisabled(disabled bool) ClientOption {
+	return optionFunc(func(o *clientOptions) { o.autoAckDisabled = disabled })
+}
+
 // WithCleanStart sets the MQTT v5 "clean start" flag (default true), existing session state for the client is discarded
 // on the first connection (automatic reconnects try to resume). It is ignored for MQTTv311, see WithCleanSession.
 func WithCleanStart(cleanStart bool) ClientOption {
@@ -327,6 +334,7 @@ type clientOptions struct {
 
 	mqttVersion           MQTTVersion
 	cleanStart            bool
+	autoAckDisabled       bool
 	sessionExpiryInterval time.Duration
 }
 

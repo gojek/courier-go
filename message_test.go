@@ -10,6 +10,27 @@ import (
 	"github.com/gojek/courier-go/internal/mqtt/transport"
 )
 
+func TestMessage_Ack(t *testing.T) {
+	m := NewMessageWithDecoder(nil)
+	m.Ack()
+
+	acked := false
+	m.ack = func() { acked = true }
+	m.Ack()
+
+	assert.True(t, acked)
+}
+
+func TestNewMessageWithDecoderAndAck(t *testing.T) {
+	acked := false
+	m := NewMessageWithDecoderAndAck(nil, func() { acked = true })
+	m.Ack()
+	assert.True(t, acked)
+
+	nilAckMsg := NewMessageWithDecoderAndAck(nil, nil)
+	nilAckMsg.Ack()
+}
+
 func TestMessage_V5Fields(t *testing.T) {
 	c, err := NewClient(WithAddress("127.0.0.1", 1883))
 	require.NoError(t, err)

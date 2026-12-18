@@ -16,14 +16,31 @@ type Message struct {
 	CorrelationData []byte
 
 	payloadDecoder Decoder
+	ack            func()
 }
 
 // NewMessageWithDecoder is a helper to create Message, ideally payloadDecoder should not be mutated once created.
 func NewMessageWithDecoder(
 	payloadDecoder Decoder,
 ) *Message {
+	return NewMessageWithDecoderAndAck(payloadDecoder, nil)
+}
+
+// NewMessageWithDecoderAndAck creates a Message with a payload decoder and acknowledgement callback.
+func NewMessageWithDecoderAndAck(payloadDecoder Decoder, ack func()) *Message {
 	return &Message{
 		payloadDecoder: payloadDecoder,
+		ack:            ack,
+	}
+}
+
+// Ack acknowledges this handler's MQTT v5 QoS 1 or 2 delivery with WithAutoAckDisabled(true).
+// It is safe to call more than once for the same delivery. All matching handlers must acknowledge
+// before the packet can be acknowledged on the wire, in receive order on that connection.
+// For other deliveries Ack is a no-op. For a manually constructed Message it calls the supplied callback, if any.
+func (m *Message) Ack() {
+	if m.ack != nil {
+		m.ack()
 	}
 }
 

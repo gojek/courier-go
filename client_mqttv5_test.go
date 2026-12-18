@@ -296,6 +296,7 @@ func TestMQTTv5CancellationOnWire(t *testing.T) {
 		}
 		close(sent)
 
+		// Withhold PUBACK so the caller, rather than the broker, ends the wait.
 		packet, err = packets.ReadPacket(conn)
 		if err == nil && packet.Type != packets.DISCONNECT {
 			return fmt.Errorf("unexpected packet type %d", packet.Type)
@@ -339,6 +340,112 @@ func TestMQTTv5CancellationOnWire(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("publish did not return after cancellation")
 	}
+}
+
+func TestMQTTv5ManualAckQoS2(t *testing.T) {
+	const topic = "test/manual-qos2"
+	const packetID = 7
+
+	subscribed, completed := make(chan struct{}), make(chan struct{})
+	addr := localV5Broker(t, func(conn net.Conn) error {
+		p, err := readV5Packet(conn, packets.SUBSCRIBE)
+		if err != nil {
+			return err
+		}
+
+		sub := p.Content.(*packets.Subscribe)
+		suback := &packets.Suback{PacketID: sub.PacketID, Reasons: []byte{packets.SubackGrantedQoS2}}
+		if _, err := suback.WriteTo(conn); err != nil {
+			return err
+		}
+
+		select {
+		case <-subscribed:
+		case <-time.After(5 * time.Second):
+			return errors.New("waiting for QoS 2 subscription")
+		}
+
+		if _, err := (&packets.Publish{Topic: topic}).WriteTo(conn); err != nil {
+			return err
+		}
+
+		if _, err := (&packets.Publish{Topic: topic, QoS: 2, PacketID: packetID}).WriteTo(conn); err != nil {
+			return err
+		}
+
+		rec, err := readV5Packet(conn, packets.PUBREC)
+		if err != nil {
+			return err
+		}
+		if rec.PacketID() != packetID {
+			return fmt.Errorf("PUBREC acknowledged packet %d", rec.PacketID())
+		}
+
+		if _, err := (&packets.Pubrel{PacketID: packetID}).WriteTo(conn); err != nil {
+			return err
+		}
+
+		comp, err := readV5Packet(conn, packets.PUBCOMP)
+		if err != nil {
+			return err
+		}
+		if comp.PacketID() != packetID {
+			return fmt.Errorf("PUBCOMP acknowledged packet %d", comp.PacketID())
+		}
+		close(completed)
+
+		_, err = readV5Packet(conn, packets.DISCONNECT)
+
+		return err
+	})
+
+	c, err := NewClient(WithAddress(addr.Host, addr.Port), WithMQTTVersion(MQTTv5), KeepAlive(0), WithAutoAckDisabled(true))
+	require.NoError(t, err)
+	require.NoError(t, c.Start())
+	t.Cleanup(c.Stop)
+
+	got := make(chan *Message, 2)
+	require.NoError(t, c.Subscribe(context.Background(), topic, func(_ context.Context, _ PubSub, m *Message) {
+		got <- m
+	}, QOSTwo))
+	close(subscribed)
+
+	select {
+	case m := <-got:
+		require.Equal(t, QOSZero, m.QoS)
+		require.Nil(t, m.ack)
+		m.Ack()
+	case <-time.After(5 * time.Second):
+		t.Fatal("waiting for QoS 0 delivery")
+	}
+
+	select {
+	case m := <-got:
+		require.Equal(t, QOSTwo, m.QoS)
+		require.NotNil(t, m.ack)
+		m.Ack()
+		m.Ack()
+	case <-time.After(5 * time.Second):
+		t.Fatal("waiting for QoS 2 delivery")
+	}
+
+	select {
+	case <-completed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("waiting for PUBREC/PUBREL/PUBCOMP")
+	}
+}
+
+func readV5Packet(conn net.Conn, want byte) (*packets.ControlPacket, error) {
+	p, err := packets.ReadPacket(conn)
+	if err != nil {
+		return nil, err
+	}
+	if p.Type != want {
+		return nil, fmt.Errorf("got MQTT packet type %d, want %d", p.Type, want)
+	}
+
+	return p, nil
 }
 
 func receiveTopic(t *testing.T, ch <-chan string) string {

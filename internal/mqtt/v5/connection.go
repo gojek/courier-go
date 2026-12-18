@@ -126,6 +126,9 @@ func (c *Client) config(m *connectionManager) autopaho.ClientConfig {
 	o := c.opts
 	secs := o.SessionExpiryInterval / time.Second
 
+	pinger := newTimeoutPinger(c.pingTimeout())
+	pinger.SetDebug(c.debug)
+
 	cfg := autopaho.ClientConfig{
 		Debug:                         c.debug,
 		Errors:                        c.errs,
@@ -152,6 +155,7 @@ func (c *Client) config(m *connectionManager) autopaho.ClientConfig {
 				m.cancel(err)
 			}
 		},
+		AttemptConnection: c.attemptConnection,
 		ClientConfig: paho.ClientConfig{
 			ClientID:                   o.ClientID,
 			PacketTimeout:              o.AckTimeout,
@@ -163,6 +167,7 @@ func (c *Client) config(m *connectionManager) autopaho.ClientConfig {
 			OnServerDisconnect: func(d *paho.Disconnect) {
 				c.connectionLost(m, fmt.Errorf("courier: server disconnected, reason code 0x%x", d.ReasonCode))
 			},
+			PingHandler: pinger,
 		},
 	}
 

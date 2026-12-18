@@ -17,7 +17,16 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - otelcourier propagates W3C trace context in MQTT v5 User Properties
 - MQTT v5 reconnect delay now doubles on each attempt up to `WithMaxReconnectInterval`, matching MQTT v3.1.1
 
+### Changed
+- Go 1.26 is now required for all users, including MQTT v3.1.1 users. The SDK builds both protocols
+  and uses Eclipse Paho v0.24 for its MQTT v5 reconnect and QoS fixes.
+- MQTT v5 uses separate deadlines for broker acknowledgement waits (`WithAckTimeout`), the response
+  after `PINGREQ` (10s or a shorter positive ACK timeout), and each socket write (`WithWriteTimeout`,
+  default 5s or half a positive ACK timeout, whichever is shorter).
+
 ### Fixed
+- MQTT v5 reconnects after a missed `PINGRESP` when auto-reconnect is enabled. The write-deadline
+  connection keeps configured SOCKS proxy routing, and QoS 2 publishes preserve Paho's recovery outcome.
 - An MQTT v5 publish made while the connection is down now waits for it to come back, as MQTT v3.1.1
   does, instead of failing immediately
 - An MQTT v5 `Subscribe` call made before `Start` now registers its handler immediately instead of

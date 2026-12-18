@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"time"
 
 	"github.com/gojek/courier-go/internal/mqtt/transport"
 	"github.com/gojek/courier-go/internal/mqtt/v4"
@@ -85,6 +86,7 @@ func (c *Client) newMQTTClient(o *clientOptions, idSuffix string) *brokerConnect
 			SessionExpiryInterval: o.sessionExpiryInterval,
 			AutoAckDisabled:       o.autoAckDisabled,
 			LogLevel:              v5LogLevel(o.pahoLogLevel),
+			WriteTimeout:          o.v5WriteTimeout(),
 			OnConnect:             c.onConnect,
 			OnConnectionLost:      func(err error) { c.onConnectionLost(cc, err) },
 			OnReconnecting:        func() { c.onReconnecting(cc.info.ClientID) },
@@ -120,6 +122,14 @@ func (c *Client) newMQTTClient(o *clientOptions, idSuffix string) *brokerConnect
 	}
 
 	return cc
+}
+
+func (o *clientOptions) v5WriteTimeout() time.Duration {
+	if o.writeTimeoutSet {
+		return o.writeTimeout
+	}
+
+	return 0
 }
 
 func v5LogLevel(level mqtt.LogLevel) mqttv5.LogLevel {

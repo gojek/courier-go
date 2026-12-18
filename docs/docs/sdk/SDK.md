@@ -578,13 +578,13 @@ type ClientOption interface {
 ```
 
 <a name="WithAckTimeout"></a>
-### func [WithAckTimeout](https://github.com/gojek/courier-go/blob/main/client_options.go#L262)
+### func [WithAckTimeout](https://github.com/gojek/courier-go/blob/main/client_options.go#L266)
 
 ```go
 func WithAckTimeout(duration time.Duration) ClientOption
 ```
 
-WithAckTimeout configures how long to wait for broker acknowledgments. For MQTT v5, a caller's earlier context deadline takes precedence.
+WithAckTimeout configures how long to wait for broker acknowledgements. On MQTTv5 a positive duration caps publish and subscription protocol waits, including time spent waiting for a reconnect, and a caller's earlier context deadline takes precedence. The separate PINGRESP deadline starts after PINGREQ is sent and is the shorter of a positive duration and 10s, or 10s by default. MQTTv311 monitors missing responses with a periodic watchdog.
 
 <a name="WithAddress"></a>
 ### func [WithAddress](https://github.com/gojek/courier-go/blob/main/client_options.go#L155)
@@ -659,7 +659,7 @@ func WithCredentialFetcher(fetcher CredentialFetcher) ClientOption
 WithCredentialFetcher sets the specified CredentialFetcher.
 
 <a name="WithCustomDecoder"></a>
-### func [WithCustomDecoder](https://github.com/gojek/courier-go/blob/main/client_options.go#L229)
+### func [WithCustomDecoder](https://github.com/gojek/courier-go/blob/main/client_options.go#L230)
 
 ```go
 func WithCustomDecoder(decoderFunc DecoderFunc) ClientOption
@@ -668,7 +668,7 @@ func WithCustomDecoder(decoderFunc DecoderFunc) ClientOption
 WithCustomDecoder allows to decode message bytes into the desired object.
 
 <a name="WithCustomEncoder"></a>
-### func [WithCustomEncoder](https://github.com/gojek/courier-go/blob/main/client_options.go#L226)
+### func [WithCustomEncoder](https://github.com/gojek/courier-go/blob/main/client_options.go#L227)
 
 ```go
 func WithCustomEncoder(encoderFunc EncoderFunc) ClientOption
@@ -677,7 +677,7 @@ func WithCustomEncoder(encoderFunc EncoderFunc) ClientOption
 WithCustomEncoder allows to transform objects into the desired message bytes.
 
 <a name="WithExponentialStartOptions"></a>
-### func [WithExponentialStartOptions](https://github.com/gojek/courier-go/blob/main/client_options.go#L251)
+### func [WithExponentialStartOptions](https://github.com/gojek/courier-go/blob/main/client_options.go#L252)
 
 ```go
 func WithExponentialStartOptions(options ...StartOption) ClientOption
@@ -686,7 +686,7 @@ func WithExponentialStartOptions(options ...StartOption) ClientOption
 WithExponentialStartOptions configures the client to use ExponentialStartStrategy along with the passed StartOption\(s\) when using the Client.Run method.
 
 <a name="WithGracefulShutdownPeriod"></a>
-### func [WithGracefulShutdownPeriod](https://github.com/gojek/courier-go/blob/main/client_options.go#L211)
+### func [WithGracefulShutdownPeriod](https://github.com/gojek/courier-go/blob/main/client_options.go#L212)
 
 ```go
 func WithGracefulShutdownPeriod(duration time.Duration) ClientOption
@@ -731,7 +731,7 @@ func WithMaintainOrder(maintainOrder bool) ClientOption
 WithMaintainOrder will set the message routing to guarantee order within each QoS level. By default, this value is true. If set to false \(recommended\), this flag indicates that messages can be delivered asynchronously from the client to the application and possibly arrive out of order. Specifically, the message handler is called in its own go routine. Note that setting this to true does not guarantee in\-order delivery \(this is subject to broker settings like "max\_inflight\_messages=1"\) and if true then MessageHandler callback must not block. Ignored for MQTTv5, which always delivers in order.
 
 <a name="WithMaxReconnectInterval"></a>
-### func [WithMaxReconnectInterval](https://github.com/gojek/courier-go/blob/main/client_options.go#L204)
+### func [WithMaxReconnectInterval](https://github.com/gojek/courier-go/blob/main/client_options.go#L205)
 
 ```go
 func WithMaxReconnectInterval(duration time.Duration) ClientOption
@@ -785,7 +785,7 @@ func WithPassword(password string) ClientOption
 WithPassword sets the password to be used while connecting to an MQTT broker.
 
 <a name="WithPersistence"></a>
-### func [WithPersistence](https://github.com/gojek/courier-go/blob/main/client_options.go#L219)
+### func [WithPersistence](https://github.com/gojek/courier-go/blob/main/client_options.go#L220)
 
 ```go
 func WithPersistence(store Store) ClientOption
@@ -794,7 +794,7 @@ func WithPersistence(store Store) ClientOption
 WithPersistence allows to configure the store to be used by broker Default persistence is in\-memory persistence with mqtt.MemoryStore
 
 <a name="WithPoolSize"></a>
-### func [WithPoolSize](https://github.com/gojek/courier-go/blob/main/client_options.go#L240)
+### func [WithPoolSize](https://github.com/gojek/courier-go/blob/main/client_options.go#L241)
 
 ```go
 func WithPoolSize(size int) ClientOption
@@ -841,7 +841,7 @@ func WithTLS(tlsConfig *tls.Config) ClientOption
 WithTLS sets the TLs configuration to be used while connecting to an MQTT broker.
 
 <a name="WithUseBase64Decoder"></a>
-### func [WithUseBase64Decoder](https://github.com/gojek/courier-go/blob/main/client_options.go#L233)
+### func [WithUseBase64Decoder](https://github.com/gojek/courier-go/blob/main/client_options.go#L234)
 
 ```go
 func WithUseBase64Decoder() ClientOption
@@ -865,10 +865,10 @@ WithUsername sets the username to be used while connecting to an MQTT broker.
 func WithWriteTimeout(duration time.Duration) ClientOption
 ```
 
-WithWriteTimeout limits how long the client will wait when trying to publish, subscribe or unsubscribe on topic when a context deadline is not set while calling Publisher.Publish, Subscriber.Subscribe, Subscriber.SubscribeMultiple or Unsubscriber.Unsubscribe. Ignored for MQTTv5, where WithAckTimeout bounds the call instead.
+WithWriteTimeout sets the socket write deadline. For MQTTv311 it also bounds the wait for Publish, Subscribe, SubscribeMultiple, and Unsubscribe when the caller provides no context deadline. For MQTTv5 it does not bound acknowledgement waits. If unset, the v5 socket deadline is 5s or half a positive WithAckTimeout, whichever is shorter.
 
 <a name="ConnectRetryInterval"></a>
-## type [ConnectRetryInterval](https://github.com/gojek/courier-go/blob/main/client_options.go#L270)
+## type [ConnectRetryInterval](https://github.com/gojek/courier-go/blob/main/client_options.go#L274)
 
 ConnectRetryInterval enables retries before the first successful connection and sets their interval. WithConnectTimeout limits the startup wait; it does not stop retries after the wait ends.
 
@@ -1293,7 +1293,7 @@ type Retained bool
 ```
 
 <a name="SharedSubscriptionPredicate"></a>
-## type [SharedSubscriptionPredicate](https://github.com/gojek/courier-go/blob/main/client_options.go#L279)
+## type [SharedSubscriptionPredicate](https://github.com/gojek/courier-go/blob/main/client_options.go#L283)
 
 SharedSubscriptionPredicate allows to configure the predicate function that determines whether a topic is a shared subscription topic.
 

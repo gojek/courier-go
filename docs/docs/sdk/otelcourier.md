@@ -8,6 +8,10 @@ import "github.com/gojek/courier-go/otelcourier"
 
 Package otelcourier instruments the github.com/gojek/courier\-go package.
 
+With MQTT v5, the publisher middleware injects the configured propagator's fields into native MQTT User Properties \(for example, traceparent and tracestate with propagation.TraceContext\). Subscriber callbacks extract them from courier.Message.UserProperties. This works without changing the payload.
+
+The legacy propagation.TextMapCarrier payload path still works on both MQTT versions. If a WithTextMapCarrierExtractFunc is configured, its carrier is extracted after native User Properties. When both supply a valid trace parent, the legacy carrier wins. MQTT v3.1.1 has no User Properties and uses only the legacy carrier path.
+
 ## Index
 
 - [Constants](#constants)
@@ -274,7 +278,7 @@ func (t *OTel) StopMiddleware(next courier.Stopper) courier.Stopper
 StopMiddleware returns a Stopper middleware that ensures OTel async metric is unregistered when the client stops.
 
 <a name="OTel.SubscriberMiddleware"></a>
-### func \(\*OTel\) [SubscriberMiddleware](https://github.com/gojek/courier-go/blob/main/otelcourier/subscribe.go#L43)
+### func \(\*OTel\) [SubscriberMiddleware](https://github.com/gojek/courier-go/blob/main/otelcourier/subscribe.go#L44)
 
 ```go
 func (t *OTel) SubscriberMiddleware(next courier.Subscriber) courier.Subscriber
@@ -336,7 +340,7 @@ WithMeterProvider specifies a meter provider to use for creating a meter. If non
 func WithTextMapCarrierExtractFunc(fn func(context.Context) propagation.TextMapCarrier) Option
 ```
 
-WithTextMapCarrierExtractFunc is used to specify the function which should be used to extract propagation.TextMapCarrier from the ongoing context.Context.
+WithTextMapCarrierExtractFunc specifies how to get a legacy propagation.TextMapCarrier from the context. The propagator reads it after MQTT v5 User Properties; a valid legacy trace parent takes precedence.
 
 <a name="WithTextMapPropagator"></a>
 ### func [WithTextMapPropagator](https://github.com/gojek/courier-go/blob/main/otelcourier/options.go#L35)

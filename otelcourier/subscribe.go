@@ -12,6 +12,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/propagation"
 	tracesdk "go.opentelemetry.io/otel/sdk/trace"
 	semconv "go.opentelemetry.io/otel/semconv/v1.24.0"
 	"go.opentelemetry.io/otel/trace"
@@ -77,7 +78,7 @@ func (t *OTel) subscribeHandler(next courier.Subscriber) func(
 		)
 		defer span.End()
 
-		err := next.Subscribe(ctx, topic, t.instrumentCallback(callback))
+		err := next.Subscribe(ctx, topic, t.instrumentCallback(callback), opts...)
 		t.rc.incAttempt(ctx, traceSubscriber, metricAttrs)
 
 		if err != nil {
@@ -184,6 +185,11 @@ func (t *OTel) instrumentCallback(in courier.MessageHandler) courier.MessageHand
 			attrs = append(attrs, MQTTClientID.String(clientID))
 		}
 
+		if len(msg.UserProperties) > 0 {
+			ctx = t.propagator.Extract(ctx, propagation.MapCarrier(msg.UserProperties))
+		}
+
+		// Keep the explicitly configured legacy carrier authoritative when both contain a trace parent.
 		if t.textMapCarrierFunc != nil {
 			ctx = t.propagator.Extract(ctx, t.textMapCarrierFunc(ctx))
 		}

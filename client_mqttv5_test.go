@@ -282,6 +282,65 @@ func TestMQTTv5PartialSubscriptionAcks(t *testing.T) {
 	require.Equal(t, oldTopic, receiveTopic(t, oldHandler))
 }
 
+func TestMQTTv5CancellationOnWire(t *testing.T) {
+	sent := make(chan struct{})
+	addr := localV5Broker(t, func(conn net.Conn) error {
+		packet, err := packets.ReadPacket(conn)
+		if err != nil {
+			return err
+		}
+
+		p, ok := packet.Content.(*packets.Publish)
+		if !ok || p.Topic != "test/in-flight" || p.QoS != 1 {
+			return fmt.Errorf("expected only the in-flight QoS 1 publish, got packet type %d", packet.Type)
+		}
+		close(sent)
+
+		packet, err = packets.ReadPacket(conn)
+		if err == nil && packet.Type != packets.DISCONNECT {
+			return fmt.Errorf("unexpected packet type %d", packet.Type)
+		}
+
+		return err
+	})
+
+	c, err := NewClient(WithAddress(addr.Host, addr.Port), WithMQTTVersion(MQTTv5), KeepAlive(0))
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	handler := func(context.Context, PubSub, *Message) {}
+	require.ErrorIs(t, c.Subscribe(ctx, "test/cancelled", handler), context.Canceled)
+	require.Empty(t, c.readSubscriptionMeta())
+	require.NoError(t, c.Start())
+	t.Cleanup(c.Stop)
+
+	require.ErrorIs(t, c.Publish(ctx, "test/cancelled", "payload"), context.Canceled)
+	require.ErrorIs(t, c.Subscribe(ctx, "test/cancelled", handler), context.Canceled)
+	require.ErrorIs(t, c.Unsubscribe(ctx, "test/cancelled"), context.Canceled)
+
+	ctx, cancel = context.WithCancel(context.Background())
+	defer cancel()
+
+	done := make(chan error, 1)
+	go func() { done <- c.Publish(ctx, "test/in-flight", "payload", QOSOne) }()
+
+	select {
+	case <-sent:
+		cancel()
+	case <-time.After(5 * time.Second):
+		t.Fatal("waiting for QoS 1 publish")
+	}
+
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(5 * time.Second):
+		t.Fatal("publish did not return after cancellation")
+	}
+}
+
 func receiveTopic(t *testing.T, ch <-chan string) string {
 	t.Helper()
 

@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,12 +20,31 @@ import (
 )
 
 // capturePrinter records what was logged so a test can assert on it.
-type capturePrinter struct{ lines []string }
+type capturePrinter struct {
+	mu    sync.Mutex
+	lines []string
+}
 
-func (c *capturePrinter) Println(v ...interface{}) { c.lines = append(c.lines, fmt.Sprint(v...)) }
+func (c *capturePrinter) Println(v ...interface{}) {
+	c.mu.Lock()
+	c.lines = append(c.lines, fmt.Sprint(v...))
+	c.mu.Unlock()
+}
 
 func (c *capturePrinter) Printf(format string, v ...interface{}) {
+	c.mu.Lock()
 	c.lines = append(c.lines, fmt.Sprintf(format, v...))
+	c.mu.Unlock()
+}
+
+func (c *capturePrinter) snapshot() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	out := make([]string, len(c.lines))
+	copy(out, c.lines)
+
+	return out
 }
 
 func brokerOrSkip(t *testing.T) *url.URL {
@@ -72,6 +92,35 @@ func TestV5_PublishSubscribe(t *testing.T) {
 	case m := <-got:
 		assert.Equal(t, "v5/test/a", m.Topic)
 		assert.Equal(t, []byte("hello"), m.Payload)
+		if m.Properties != nil {
+			assert.Empty(t, m.Properties.UserProperties)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("message not received")
+	}
+
+	require.NoError(t, c.Unsubscribe(ctx, "v5/test/+"))
+}
+
+func TestV5_PublishSubscribeWithProperties(t *testing.T) {
+	c := newTestClient(t, brokerOrSkip(t), true)
+	ctx := context.Background()
+
+	got := make(chan transport.Delivery, 1)
+	require.NoError(t, c.Subscribe(ctx, "v5/test/+", 1, func(m transport.Delivery) { got <- m }))
+
+	require.NoError(t, c.PublishWithProperties(ctx, "v5/test/a", 1, false, []byte("hello"), &transport.Properties{
+		UserProperties: map[string]string{"traceparent": "00-abc-def-01"},
+		ContentType:    "text/plain",
+	}))
+
+	select {
+	case m := <-got:
+		assert.Equal(t, "v5/test/a", m.Topic)
+		assert.Equal(t, []byte("hello"), m.Payload)
+		require.NotNil(t, m.Properties)
+		assert.Equal(t, map[string]string{"traceparent": "00-abc-def-01"}, m.Properties.UserProperties)
+		assert.Equal(t, "text/plain", m.Properties.ContentType)
 	case <-time.After(5 * time.Second):
 		t.Fatal("message not received")
 	}

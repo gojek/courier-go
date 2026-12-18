@@ -154,6 +154,13 @@ func callbackWrapper(c *Client, clientID string, callback MessageHandler) transp
 		msg.Retained = m.Retained
 		msg.QoS = QOSLevel(m.QoS)
 
+		if p := m.Properties; p != nil {
+			msg.UserProperties = p.UserProperties
+			msg.ContentType = p.ContentType
+			msg.ResponseTopic = p.ResponseTopic
+			msg.CorrelationData = p.CorrelationData
+		}
+
 		callback(ctx, c, msg)
 	}
 }

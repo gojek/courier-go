@@ -36,7 +36,7 @@ func publishHandler(c *Client) Publisher {
 		o := composeOptions(opts)
 
 		return c.execute(ctx, func(cc *brokerConnection) error {
-			return operationError(ctx, cc.Publish(ctx, topic, o.qos, o.retained, buf.Bytes()), ErrPublishTimeout)
+			return operationError(ctx, cc.publish(ctx, topic, o.qos, o.retained, buf.Bytes()), ErrPublishTimeout)
 		}, execOneRoundRobin)
 	})
 }

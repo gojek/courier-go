@@ -75,3 +75,20 @@ func TestClientIDFromContext(t *testing.T) {
 		})
 	}
 }
+
+func TestUserPropertiesFromContext(t *testing.T) {
+	assert.Nil(t, UserPropertiesFromContext(context.Background()))
+
+	props := map[string]string{"k": "v"}
+	data := []byte{1, 2}
+	ctx := WithCorrelationData(WithUserProperties(context.Background(), props), data)
+	props["k"] = "changed"
+	data[0] = 9
+
+	read := UserPropertiesFromContext(ctx)
+	read["k"] = "also changed"
+
+	assert.Equal(t, map[string]string{"k": "v"}, UserPropertiesFromContext(ctx))
+	assert.Equal(t, []byte{1, 2}, publishPropsFromContext(ctx).CorrelationData)
+	assert.Nil(t, publishPropsFromContext(context.Background()))
+}
